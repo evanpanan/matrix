@@ -8,6 +8,31 @@ x-backend-env: &backend-env
   LLM_ENCRYPTION_KEY: ${LLM_ENCRYPTION_KEY:?run python3 scripts/init_env.py}
   LLM_ALLOWED_HOSTS: ${LLM_ALLOWED_HOSTS:-api.openai.com}
 
+  RADAR_ALLOWED_HOSTS: ${RADAR_ALLOWED_HOSTS:-www.reddit.com,feeds.bbci.co.uk,news.google.com,hnrss.org,techcrunch.com,youtube.googleapis.com}
+  YOUTUBE_RADAR_API_KEY: ${YOUTUBE_RADAR_API_KEY:-}
+  MEDIA_ROOT: /data/media
+  STUDIO_CARD_RENDERER: ${STUDIO_CARD_RENDERER:-pillow}
+  CHROMIUM_PATH: /usr/bin/chromium
+  ENABLE_EDGE_TTS: ${ENABLE_EDGE_TTS:-false}
+  IMAGE_GENERATION_MODEL: ${IMAGE_GENERATION_MODEL:-}
+  WHISPER_MODEL_PATH: ${WHISPER_MODEL_PATH:-}
+  AUTO_GENERATE: ${AUTO_GENERATE:-false}
+  OFFICIAL_PUBLISH_ENABLED: ${OFFICIAL_PUBLISH_ENABLED:-false}
+  REDDIT_USER_AGENT: ${REDDIT_USER_AGENT:-OmniMedia/1.0 (local operator)}
+  ANALYTICS_API_ENABLED: ${ANALYTICS_API_ENABLED:-false}
+  BACKEND_PORT: ${BACKEND_PORT:-8000}
+  FRONTEND_PORT: ${FRONTEND_PORT:-3000}
+  OAUTH_CALLBACK_ORIGIN: ${OAUTH_CALLBACK_ORIGIN:-}
+  OAUTH_FRONTEND_ORIGIN: ${OAUTH_FRONTEND_ORIGIN:-}
+  OAUTH_X_CLIENT_ID: ${OAUTH_X_CLIENT_ID:-}
+  OAUTH_X_CLIENT_SECRET: ${OAUTH_X_CLIENT_SECRET:-}
+  OAUTH_YOUTUBE_CLIENT_ID: ${OAUTH_YOUTUBE_CLIENT_ID:-}
+  OAUTH_YOUTUBE_CLIENT_SECRET: ${OAUTH_YOUTUBE_CLIENT_SECRET:-}
+  OAUTH_REDDIT_CLIENT_ID: ${OAUTH_REDDIT_CLIENT_ID:-}
+  OAUTH_REDDIT_CLIENT_SECRET: ${OAUTH_REDDIT_CLIENT_SECRET:-}
+  ANALYTICS_WEEKLY_ENABLED: ${ANALYTICS_WEEKLY_ENABLED:-false}
+  ANALYTICS_WEEKLY_AI: ${ANALYTICS_WEEKLY_AI:-false}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -50,7 +75,10 @@ services:
     command: ["-X", "-v", "ON_ERROR_STOP=1", "-v", "bootstrap_user_id=${APP_USER_ID:-00000000-0000-4000-8000-000000000001}", "-f", "/migrations/migrate.sql"]
 
   backend:
-    build: ./backend
+    build: &python-build
+      context: ./backend
+      args:
+        INSTALL_WHISPER: ${INSTALL_WHISPER:-false}
     environment:
       <<: *backend-env
     depends_on:
@@ -58,6 +86,8 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+    volumes:
+      - media-data:/data/media
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     healthcheck:
@@ -67,13 +97,24 @@ services:
       retries: 20
 
   worker:
-    build: ./backend
+    build: *python-build
     environment:
-      REDIS_URL: redis://redis:6379/0
+      <<: *backend-env
+    volumes:
+      - media-data:/data/media
     depends_on:
       backend:
         condition: service_healthy
     command: ["celery", "-A", "app.worker:celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]
+
+  beat:
+    build: *python-build
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      worker:
+        condition: service_started
+    command: ["celery", "-A", "app.worker:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/omni-celerybeat"]
 
   frontend:
     build: ./frontend
@@ -89,3 +130,4 @@ services:
 volumes:
   postgres-data:
   redis-data:
+  media-data:

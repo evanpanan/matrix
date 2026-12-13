@@ -15,3 +15,5 @@ dist/
 .npm-cache/
 playwright-report/
 test-results/
+
+.omni-browser-venv/

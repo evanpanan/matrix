@@ -19,28 +19,7 @@ import { Button } from "@/components/ui/button";
 import { platformKeys, platforms, useResource, type Overview } from "@/lib/api";
 import { cn, formatTime } from "@/lib/utils";
 
-const stateNames: Record<string, string> = {
-  draft: "草稿",
-  pending: "待处理",
-  pending_review: "待审核",
-  reviewing: "审核中",
-  approved: "已审核",
-  scheduled: "已排期",
-  queued: "已排队",
-  published: "已发布",
-  rejected: "已退回",
-  failed: "失败",
-  generating: "生成中",
-  ready: "已就绪",
-  in_review: "待审核",
-  revision_requested: "待修订",
-  archived: "已归档",
-  submitted: "待审核",
-  publishing: "发布中",
-  cancelled: "已取消",
-  running: "执行中",
-  retry_wait: "等待重试",
-};
+import { statusNames as stateNames } from "@/lib/workflow";
 export default function OverviewPage() {
   const { data, error, refresh, loading } = useResource<Overview>("overview");
   const count = (p: string) =>
@@ -215,13 +194,27 @@ export default function OverviewPage() {
               </div>
               <div className="mt-auto flex gap-3 rounded-xl bg-slate-50 p-4 text-[13px] leading-6 text-slate-600">
                 <Layers3 className="mt-1 size-4 shrink-0 text-slate-500" />
-                当前可管理账号定位与模型连接。内容生成、授权和自动发布将在后续阶段开放。
+                <span>
+                  从{" "}
+                  <Link
+                    href="/radar"
+                    className="font-semibold text-emerald-800 underline underline-offset-4"
+                  >
+                    选题雷达
+                  </Link>{" "}
+                  加入创作队列。每条内容必须先审核，才能安排发布。
+                </span>
               </div>
             </section>
           </div>
           <div className="grid gap-5 xl:grid-cols-2">
             <section className="panel p-5 sm:p-6">
-              <h2 className="section-title">最近草稿</h2>
+              <Link
+                className="section-title hover:text-emerald-800"
+                href="/studio"
+              >
+                最近草稿 →
+              </Link>
               {data.recent_drafts.length ? (
                 <ul className="mt-3 divide-y">
                   {data.recent_drafts.map((d) => (
@@ -229,9 +222,12 @@ export default function OverviewPage() {
                       key={d.id}
                       className="flex items-center justify-between gap-3 py-3"
                     >
-                      <span className="min-w-0 truncate font-medium">
+                      <Link
+                        className="min-w-0 truncate font-medium hover:text-emerald-800"
+                        href={"/studio?draft=" + d.id}
+                      >
                         {d.title}
-                      </span>
+                      </Link>
                       <span className="hint shrink-0">
                         {stateNames[d.status] ?? d.status} ·{" "}
                         {formatTime(d.updated_at)}
@@ -244,7 +240,12 @@ export default function OverviewPage() {
               )}
             </section>
             <section className="panel p-5 sm:p-6">
-              <h2 className="section-title">近期排期</h2>
+              <Link
+                className="section-title hover:text-emerald-800"
+                href="/schedule"
+              >
+                近期排期 →
+              </Link>
               {data.upcoming_tasks.length ? (
                 <ul className="mt-3 divide-y">
                   {data.upcoming_tasks.map((d) => (

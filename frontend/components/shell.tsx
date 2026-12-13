@@ -30,11 +30,11 @@ const nav = [
   { href: "/accounts", text: "账号矩阵", Icon: UsersRound },
   { href: "/settings", text: "模型配置", Icon: Settings2 },
 ];
-const upcoming = [
-  { text: "选题雷达", Icon: Radar },
-  { text: "内容工厂", Icon: FolderPen },
-  { text: "发布日历", Icon: CalendarDays },
-  { text: "数据复盘", Icon: ChartNoAxesCombined },
+const workflow = [
+  { href: "/radar", text: "选题雷达", Icon: Radar },
+  { href: "/studio", text: "内容工厂", Icon: FolderPen },
+  { href: "/schedule", text: "发布日历", Icon: CalendarDays },
+  { href: "/analytics", text: "数据复盘", Icon: ChartNoAxesCombined },
 ];
 function Navigation({ onClose }: { onClose?: () => void }) {
   const pathname = usePathname();
@@ -85,21 +85,26 @@ function Navigation({ onClose }: { onClose?: () => void }) {
         </div>
         <div className="eyebrow mb-3 mt-8 flex items-center justify-between border-t px-3 pt-6">
           内容流程
-          <span className="rounded border px-1.5 py-0.5 text-[10px] font-normal tracking-normal text-slate-500">
-            规划中
-          </span>
         </div>
-        <ul aria-label="后续阶段，尚未开放" className="space-y-1">
-          {upcoming.map(({ Icon, text }) => (
-            <li
-              className="flex h-11 items-center gap-3 px-3 text-slate-500"
-              key={text}
+        <div className="space-y-1">
+          {workflow.map(({ href, Icon, text }) => (
+            <Link
+              key={href}
+              href={href}
+              onClick={onClose}
+              aria-current={href === pathname ? "page" : undefined}
+              className={cn(
+                "flex h-11 items-center gap-3 rounded-lg px-3 font-medium transition-colors",
+                href === pathname
+                  ? "bg-emerald-50 text-emerald-800"
+                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900",
+              )}
             >
-              <Icon size={18} strokeWidth={1.6} />
+              <Icon size={18} strokeWidth={1.8} />
               {text}
-            </li>
+            </Link>
           ))}
-        </ul>
+        </div>
       </nav>
       <div className="mt-4 flex shrink-0 items-center gap-3 border-t px-1 pt-5">
         <span className="grid size-9 place-items-center rounded-lg bg-slate-100 text-slate-700">
@@ -156,10 +161,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </Link>
           <ChevronRight size={14} className="hidden text-slate-400 sm:inline" />
           <span className="font-medium">
-            {nav.find((n) => n.href === pathname)?.text ?? "OmniMedia"}
+            {[...nav, ...workflow].find((n) => n.href === pathname)?.text ??
+              "OmniMedia"}
           </span>
           <span className="ml-auto rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
-            Phase 1
+            审核后发布
           </span>
         </header>
         <main

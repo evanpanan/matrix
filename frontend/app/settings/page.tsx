@@ -374,11 +374,12 @@ function Settings({ configs }: { configs: Config[] }) {
         <div>
           <h2 className="font-semibold">多模态扩展</h2>
           <p className="hint">
-            语音合成（Edge TTS）及图像生成接口将在内容工厂阶段开放。
+            内容工厂支持生成图文卡片和字幕视频。使用 Edge TTS
+            需先在服务端启用外部配音。
           </p>
         </div>
         <span className="ml-auto rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-600">
-          规划中
+          服务端配置
         </span>
       </section>
       <Dialog

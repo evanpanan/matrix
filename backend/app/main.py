@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
-from app import accounts, llm_configs, overview
+from app import accounts, analytics, distribution, llm_configs, oauth, overview, radar, studio, studio_jobs
 from app.config import Settings
 from app.dependencies import DB
 from app.llm import InvalidEndpoint, KeyUnavailable, KeyVault, OpenAICompatibleClient
@@ -36,7 +36,7 @@ def create_app(cfg: Settings | None = None, *, transport: httpx.AsyncBaseTranspo
             api.state.llm = OpenAICompatibleClient(http, config.allowed_hosts)
             yield
 
-    api = FastAPI(title="OmniMedia Matrix Studio API", version="1.0.0", lifespan=lifespan)
+    api = FastAPI(title="OmniMedia Matrix Studio API", version="2.0.0", lifespan=lifespan)
 
     @api.middleware("http")
     async def protect_responses(request: Request, call_next):
@@ -79,10 +79,14 @@ def create_app(cfg: Settings | None = None, *, transport: httpx.AsyncBaseTranspo
     @api.get("/healthz", include_in_schema=False)
     async def healthz(db: DB):
         async with db.connection() as conn:
-            await conn.execute("SELECT 1 FROM users LIMIT 1")
+            state = await conn.execute("SELECT count(*) AS required FROM schema_migrations WHERE version IN (1,10,12,13,14,15)")
+            if (await state.fetchone())["required"] != 6:
+                return JSONResponse(status_code=503, content={"detail":"数据库迁移尚未完成。"})
         return {"status": "ok"}
 
-    for router in (overview.router, accounts.router, llm_configs.router):
+    for router in (overview.router, accounts.router, llm_configs.router,
+                   radar.router, studio.router, studio_jobs.router, distribution.router,
+                   analytics.router, oauth.router):
         api.include_router(router, prefix="/api/v1")
     return api
 

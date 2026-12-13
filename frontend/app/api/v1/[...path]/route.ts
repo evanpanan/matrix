@@ -1,4 +1,10 @@
-import { canForward, isAllowedOrigin, readJsonBody } from "@/lib/gateway.mjs";
+import {
+  safeQuery,
+  assetHeaders,
+  canForward,
+  isAllowedOrigin,
+  readJsonBody,
+} from "@/lib/gateway.mjs";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 const noStore = { "Cache-Control": "no-store, private" };
@@ -11,6 +17,20 @@ async function proxy(request: Request, { params }: Context) {
   if (!canForward(request.method, path)) return error("不支持此操作。", 404);
   if (!isAllowedOrigin(request))
     return error("仅允许从本机工作台发起请求。", 403);
+  const endpoint = path.join("/");
+  const media = path[0] === "drafts" && path[2] === "assets";
+  const range = media ? request.headers.get("range") : null;
+  if (range && !/^bytes=(?:[0-9]{1,10}-[0-9]{0,10}|-[0-9]{1,10})$/.test(range))
+    return error("无效的媒体范围。", 416);
+  let query = "";
+  try {
+    query = safeQuery(
+      request.method === "GET" ? endpoint : "",
+      new URL(request.url).searchParams,
+    );
+  } catch {
+    return error("无效的查询参数。", 400);
+  }
   const token = process.env.APP_API_TOKEN;
   if (!token) return error("请为前端服务配置 APP_API_TOKEN。", 503);
 
@@ -27,18 +47,40 @@ async function proxy(request: Request, { params }: Context) {
     "",
   );
   try {
-    const response = await fetch(base + "/api/v1/" + path.join("/"), {
+    const response = await fetch(base + "/api/v1/" + endpoint + query, {
       method: request.method,
       headers: {
         Authorization: "Bearer " + token,
-        Accept: "application/json",
+        Accept: media
+          ? "image/png,video/mp4,application/x-subrip"
+          : "application/json",
+        ...(range ? { Range: range } : {}),
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body,
       redirect: "error",
       cache: "no-store",
-      signal: AbortSignal.timeout(35000),
+      signal: AbortSignal.timeout(
+        path.includes("render")
+          ? 300000
+          : path[0] === "drafts" ||
+              path[0] === "analytics" ||
+              path[0] === "schedule"
+            ? 120000
+            : 45000,
+      ),
     });
+    if (media && response.ok) {
+      try {
+        return new Response(response.body, {
+          status: response.status,
+          headers: assetHeaders(response.headers),
+        });
+      } catch {
+        await response.body?.cancel();
+        return error("此文件类型或大小不支持预览。", 415);
+      }
+    }
     if (response.status === 204)
       return new Response(null, { status: 204, headers: noStore });
     if (response.status === 401 || response.status === 403)
@@ -54,7 +96,9 @@ async function proxy(request: Request, { params }: Context) {
       );
     return new Response(
       JSON.stringify(data, (key, value) =>
-        /^(?:api_key|api_key_ciphertext|token|authorization)$/i.test(key)
+        /^(?:api_key|api_key_ciphertext|access_token|refresh_token|token|authorization|secret|password|cookie|cookies|client_secret|.*_ciphertext)$/i.test(
+          key,
+        )
           ? undefined
           : value,
       ),

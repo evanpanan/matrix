@@ -36,6 +36,7 @@ import {
   type AccountWrite,
   type Platform,
 } from "@/lib/api";
+import { ConnectionPanel } from "@/components/connection";
 import { cn, splitItems } from "@/lib/utils";
 
 const statusLabels = {
@@ -61,6 +62,8 @@ function AccountMatrix() {
   const router = useRouter();
   const params = useSearchParams();
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [connection, setConnection] = useState<Account | null>(null),
+    [oauth, setOauth] = useState("");
   const [archive, setArchive] = useState<Account | null>(null);
   const [archiving, setArchiving] = useState(false);
   const [archiveError, setArchiveError] = useState("");
@@ -68,11 +71,16 @@ function AccountMatrix() {
   const [platform, setPlatform] = useState<Platform | "">("");
   const [query, setQuery] = useState("");
   useEffect(() => {
-    if (params.get("new") === "1") {
+    const result = params.get("oauth");
+    if (result) {
+      setOauth(result);
+      refresh();
+      router.replace("/accounts", { scroll: false });
+    } else if (params.get("new") === "1") {
       setEditor({ platform: "wechat_mp" });
       router.replace("/accounts", { scroll: false });
     }
-  }, [params, router]);
+  }, [params, router, refresh]);
   const filtered = (data ?? []).filter(
     (a) =>
       (!platform || a.platform === platform) &&
@@ -111,6 +119,27 @@ function AccountMatrix() {
           添加账号
         </Button>
       </PageTitle>
+      {oauth && (
+        <Notice error={oauth !== "connected"}>
+          {oauth === "connected"
+            ? "已返回工作台，请以列表中的授权状态为准。"
+            : oauth === "denied"
+              ? "已取消授权。"
+              : "授权失败，请核对服务配置与平台账号后重试。"}
+        </Notice>
+      )}
+      {connection && (
+        <ConnectionPanel
+          account={connection}
+          onClose={() => setConnection(null)}
+          saved={(v) => {
+            setOauth("");
+            setSuccess(v);
+            setConnection(null);
+            refresh();
+          }}
+        />
+      )}
       {success && <Notice>{success}</Notice>}
       {!data ? (
         <LoadState retry={refresh} error={error} />
@@ -200,7 +229,7 @@ function AccountMatrix() {
                 <div className="hidden grid-cols-[minmax(0,1.1fr)_minmax(0,1.5fr)_100px_104px] gap-5 border-b bg-slate-50 px-6 py-3 text-xs font-medium text-slate-600 md:grid">
                   <span>账号 / 平台</span>
                   <span>定位关键词</span>
-                  <span>授权状态</span>
+                  <span>平台授权</span>
                   <span className="text-right">操作</span>
                 </div>
                 <ul className="divide-y">
@@ -236,15 +265,23 @@ function AccountMatrix() {
                           </span>
                         ))}
                       </div>
-                      <span
+                      <button
+                        type="button"
+                        aria-label={"管理授权 " + a.display_name}
+                        onClick={() => {
+                          setOauth("");
+                          setConnection(a);
+                          setSuccess("");
+                        }}
                         className={cn(
-                          "inline-flex w-fit items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
+                          "inline-flex w-fit items-center hover:ring-1 hover:ring-slate-300 gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
                           statusStyle[a.auth_status],
                         )}
                       >
                         <span className="size-1.5 rounded-full bg-current" />
                         {statusLabels[a.auth_status]}
-                      </span>
+                        <ChevronRight size={13} />
+                      </button>
                       <div className="col-start-2 row-start-1 flex items-center justify-end gap-1 md:col-start-auto md:row-start-auto">
                         <Button
                           size="icon"
@@ -280,7 +317,8 @@ function AccountMatrix() {
           </section>
           <p className="flex items-start gap-2 text-[13px] leading-5 text-slate-600">
             <Info className="mt-0.5 size-4 shrink-0" />
-            创建档案不代表已绑定平台。扫码登录和 OAuth 授权将在后续阶段开放。
+            点击授权状态管理 X、YouTube 和 Reddit
+            的官方授权。其他平台可在排期后前往官方创作中心人工发布。
           </p>
         </>
       )}

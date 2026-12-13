@@ -1,5 +1,6 @@
 *
 !requirements.txt
+!requirements-whisper.txt
 !app/
 !app/*.py
 app/__pycache__

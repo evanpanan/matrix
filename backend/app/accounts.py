@@ -7,7 +7,8 @@ from app.schemas import AccountCreate, AccountOut, AccountPatch
 
 router = APIRouter(prefix="/accounts", tags=["账号矩阵"])
 FIELDS = """id, platform, display_name, handle, keywords, audience, persona_prompt,
-            benchmark_accounts, auth_status, created_at, updated_at"""
+            benchmark_accounts, CASE WHEN auth_status='connected' AND auth_expires_at <= now()
+            THEN 'expired' ELSE auth_status END AS auth_status, created_at, updated_at"""
 
 
 @router.get("", response_model=list[AccountOut])

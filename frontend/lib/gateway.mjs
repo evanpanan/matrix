@@ -1,6 +1,35 @@
 // This module is used only by the server route, never by a Client Component.
 const uuid = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
 const routes = [
+  [/^analytics\/metrics\/import$/, ["POST"]],
+  [new RegExp("^accounts/" + uuid + "/oauth/start$", "i"), ["POST"]],
+  [new RegExp("^drafts/" + uuid + "/render/queue$", "i"), ["POST"]],
+  [new RegExp("^studio-jobs/" + uuid + "$", "i"), ["GET"]],
+  [
+    new RegExp("^accounts/" + uuid + "/connection$", "i"),
+    ["GET", "PUT", "DELETE"],
+  ],
+  [/^topics$/, ["GET", "POST"]],
+  [/^topics\/(import|queue)$/, ["POST"]],
+  [/^topics\/sources$/, ["GET", "POST"]],
+  [new RegExp("^topics/sources/" + uuid + "$", "i"), ["PATCH", "DELETE"]],
+  [new RegExp("^topics/sources/" + uuid + "/refresh$", "i"), ["POST"]],
+  [new RegExp("^topics/" + uuid + "/queue$", "i"), ["POST"]],
+  [/^drafts$/, ["GET"]],
+  [new RegExp("^drafts/" + uuid + "$", "i"), ["GET", "PATCH"]],
+  [
+    new RegExp("^drafts/" + uuid + "/(generate|approve|render)$", "i"),
+    ["POST"],
+  ],
+  [new RegExp("^drafts/" + uuid + "/assets/" + uuid + "$", "i"), ["GET"]],
+  [/^schedule$/, ["GET", "POST"]],
+  [new RegExp("^schedule/" + uuid + "/attempts$", "i"), ["GET"]],
+  [/^schedule\/run$/, ["POST"]],
+  [new RegExp("^schedule/" + uuid + "/(cancel|complete)$", "i"), ["POST"]],
+  [/^analytics$/, ["GET"]],
+  [/^analytics\/metrics$/, ["POST"]],
+  [/^analytics\/reviews$/, ["GET", "POST"]],
+  [new RegExp("^analytics/reviews/" + uuid + "/apply$", "i"), ["POST"]],
   [/^overview$/, ["GET"]],
   [/^accounts$/, ["GET", "POST"]],
   [new RegExp("^accounts/" + uuid + "$", "i"), ["PATCH", "DELETE"]],
@@ -18,7 +47,7 @@ export function canForward(method, parts) {
 }
 export function isAllowedOrigin(request) {
   const host = request.headers.get("host")?.toLowerCase();
-  // Phase 1 is loopback-only, not an Internet-accessible multiuser service.
+  // The default workspace is loopback-only, not an Internet-accessible multiuser service.
   if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(host))
     return false;
   const origin = request.headers.get("origin");
@@ -68,4 +97,61 @@ export async function readJsonBody(request) {
   if (!json || typeof json !== "object" || Array.isArray(json))
     throw Error("invalid");
   return JSON.stringify(json);
+}
+
+export function safeQuery(path, params) {
+  const result = new URLSearchParams();
+  const fields =
+    path === "analytics/reviews"
+      ? ["account_id", "limit"]
+      : path === "analytics"
+        ? ["account_id", "days"]
+        : path === "topics"
+          ? ["q", "account_id", "platform", "min_score", "sort", "limit"]
+          : [];
+  for (const [key, value] of params) {
+    if (!fields.includes(key) || result.has(key) || value.length > 256)
+      throw Error("invalid query");
+    result.append(key, value);
+  }
+  return result.size ? "?" + result.toString() : "";
+}
+export function assetHeaders(input) {
+  const type = (input.get("content-type") || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  const length = Number(input.get("content-length"));
+  const ext = {
+    "image/png": "png",
+    "video/mp4": "mp4",
+    "application/x-subrip": "srt",
+  }[type];
+  if (
+    typeof ext !== "string" ||
+    !Number.isSafeInteger(length) ||
+    length <= 0 ||
+    length > 64 * 1024 * 1024
+  )
+    throw Error("invalid media");
+  const headers = new Headers({
+    "Content-Type": type,
+    "Content-Length": String(length),
+    "Cache-Control": "no-store, private",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Content-Disposition":
+      (type.startsWith("image/") || type === "video/mp4"
+        ? "inline"
+        : "attachment") +
+      '; filename="matrix.' +
+      ext +
+      '"',
+  });
+  const range = input.get("content-range");
+  if (range && /^bytes [0-9]+-[0-9]+\/[0-9]+$/.test(range))
+    headers.set("Content-Range", range);
+  if (input.get("accept-ranges") === "bytes")
+    headers.set("Accept-Ranges", "bytes");
+  return headers;
 }
