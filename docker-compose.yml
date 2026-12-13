@@ -1,0 +1,91 @@
+name: omnimedia-matrix-studio
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql://${POSTGRES_USER:-omnimedia}:${POSTGRES_PASSWORD:?run python3 scripts/init_env.py}@postgres:5432/${POSTGRES_DB:-omnimedia}
+  REDIS_URL: redis://redis:6379/0
+  APP_API_TOKEN: ${APP_API_TOKEN:?run python3 scripts/init_env.py}
+  APP_USER_ID: ${APP_USER_ID:-00000000-0000-4000-8000-000000000001}
+  LLM_ENCRYPTION_KEY: ${LLM_ENCRYPTION_KEY:?run python3 scripts/init_env.py}
+  LLM_ALLOWED_HOSTS: ${LLM_ALLOWED_HOSTS:-api.openai.com}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-omnimedia}
+      POSTGRES_DB: ${POSTGRES_DB:-omnimedia}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run python3 scripts/init_env.py}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 4s
+      timeout: 4s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-omnimedia}
+      PGDATABASE: ${POSTGRES_DB:-omnimedia}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?run python3 scripts/init_env.py}
+    volumes:
+      - ./db:/migrations:ro
+    entrypoint: ["psql"]
+    command: ["-X", "-v", "ON_ERROR_STOP=1", "-v", "bootstrap_user_id=${APP_USER_ID:-00000000-0000-4000-8000-000000000001}", "-f", "/migrations/migrate.sql"]
+
+  backend:
+    build: ./backend
+    environment:
+      <<: *backend-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  worker:
+    build: ./backend
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: ["celery", "-A", "app.worker:celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]
+
+  frontend:
+    build: ./frontend
+    environment:
+      API_BASE_URL: http://backend:8000
+      APP_API_TOKEN: ${APP_API_TOKEN:?run python3 scripts/init_env.py}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
+
+volumes:
+  postgres-data:
+  redis-data:

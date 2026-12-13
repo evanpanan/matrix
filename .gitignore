@@ -1,53 +1,17 @@
-# IDE
-.trae/
-.vscode/
-.idea/
-
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-.Python
-*.egg-info/
-.venv/
-venv/
-env/
-.python-version
-
-# Node
-node_modules/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
-dashboard/dist/
-.vite/
-server/data/
-
-# Database & secrets
-server/matrix.db
-server/matrix.db-shm
-server/matrix.db-wal
-server/tests/_test_auth_tmp.db
-server/tests/_test_auth_tmp.db-shm
-server/tests/_test_auth_tmp.db-wal
-server/.env
 .env
 .env.local
-
-# Ad-hoc 诊断 / 清理脚本（本地一次性临时文件，不进仓库）
-server/_*.py
-
-# 下载产物 / 构建压缩包
-dashboard/public/downloads/*.zip
-dashboard/dist/downloads/*.zip
-
-# Chrome / MV3 扩展本地打包产物
-collector-extension/_metadata/
-chrome-extension/_metadata/
-
-# OS
+.env.*.local
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+.next/
+coverage/
+dist/
 .DS_Store
-Thumbs.db
-desktop.ini
+*.tsbuildinfo
+.uv-cache/
+.npm-cache/
+playwright-report/
+test-results/
