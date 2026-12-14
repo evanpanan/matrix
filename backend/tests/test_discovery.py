@@ -188,3 +188,45 @@ class DiscoveryTests(TestCase):
                 ]
             }
             self.assertEqual(run("https://api.openai.com/v1")[0]["title"], "test")
+
+    def test_streaming_lookup(self):
+        import json
+        from types import SimpleNamespace
+        from app.discovery import events
+
+        service = SimpleNamespace(
+            config=SimpleNamespace(base_url="https://api.moonshot.cn/v1")
+        )
+
+        async def run():
+            return [
+                json.loads(e)
+                async for e in events(
+                    Search(query="主题", ai=True, platform="xiaohongshu")
+                )
+            ]
+
+        with (
+            patch("app.discovery.lookup", return_value=(service, [], [], None)),
+            patch("app.discovery.brainstorm") as gen,
+            patch.dict(os.environ, XHS_MCP_URL=""),
+        ):
+            result = asyncio.run(run())
+            gen.assert_not_called()
+            self.assertEqual(result[-1]["stage"], "done")
+            self.assertTrue(any("sources" in r for r in result))
+
+    def test_media(self):
+        from app.discovery import media_kind, social_counts
+
+        self.assertEqual(
+            media_kind("douyin", "https://www.douyin.com/video/12", ""), "视频"
+        )
+        self.assertEqual(
+            media_kind("douyin", "https://www.douyin.com/note/12", ""), "图文"
+        )
+        self.assertEqual(media_kind("x", "https://x.com/test/status/1", ""), "文字")
+        self.assertEqual(
+            social_counts("点赞：123 评论：4"), {"点赞": "123", "评论": "4"}
+        )
+        self.assertEqual(social_counts("热门"), {})

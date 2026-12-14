@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+export const maxDuration = 120;
 async function proxy(req: NextRequest) {
   const path = req.nextUrl.pathname.slice(4);
   if (

@@ -1,6 +1,7 @@
 """Platform charts and optional authenticated social search."""
 
 import asyncio
+import json
 import os
 import re
 import time
@@ -8,9 +9,12 @@ from datetime import UTC, datetime, timedelta, timezone
 from html import unescape
 from typing import Literal
 from urllib.parse import quote, urlsplit
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 router = APIRouter(prefix="/studio")
@@ -50,7 +54,7 @@ CHARTS = {
 SITES = {"douyin": "douyin.com", "x": "x.com", "xiaohongshu": "xiaohongshu.com"}
 PATHS = {
     "douyin": r"/(?:video|note)/[0-9]+/?",
-    "x": r"/(?:[A-Za-z0-9_]+|i/web)/status/[0-9]+/?",
+    "x": r"/(?:[A-Za-z0-9_]+|i/web)/status/[0-9]+(?:/(?:photo|video)/[0-9]+)?/?",
     "xiaohongshu": r"/(?:explore|discovery/item|search_result)/[a-zA-Z0-9_-]+/?",
 }
 
@@ -237,6 +241,29 @@ async def xhs_mcp(client, query):
     }
 
 
+def media_kind(platform, url, text):
+    path = urlsplit(url).path
+    if platform == "douyin":
+        return "视频" if path.startswith("/video/") else "图文"
+    if "/video/" in path or re.search(
+        r"视频笔记|视频时长|播放量|视频播放|发布了视频", text
+    ):
+        return "视频"
+    if platform == "xiaohongshu" or "/photo/" in path or "组图" in text:
+        return "图文"
+    return "文字"
+
+
+def social_counts(text):
+    # Only accept explicit, named metrics in the provider excerpt.
+    result = {}
+    for name in ("点赞", "评论", "收藏", "转发", "播放量"):
+        match = re.search(rf"{name}(?:数)?[：: ]+([0-9][0-9,.]*[万亿kKmM]?)", text)
+        if match:
+            result[name] = match[1]
+    return result
+
+
 def sources(records, platforms, start, end):
     out = []
     seen = set()
@@ -267,11 +294,21 @@ def sources(records, platforms, start, end):
                     continue
             except ValueError:
                 continue
-        ident = (p, urlsplit(url).path.rstrip("/").split("/")[-1])
+        ident = (
+            p,
+            urlsplit(url).path.rstrip("/").split("/status/")[-1].split("/")[0]
+            if p == "x"
+            else urlsplit(url).path.rstrip("/").split("/")[-1],
+        )
         if ident in seen:
             continue
         title = str(r.get("title") or "")[:220]
-        snippet = str(r.get("snippet") or "")[:400]
+        chunks = " ".join(
+            str(c.get("text") or "")
+            for c in (r.get("chunks") or [])[:3]
+            if isinstance(c, dict)
+        )
+        snippet = (str(r.get("snippet") or "") + " " + chunks).strip()[:1400]
         if not title and not snippet:
             continue
         seen.add(ident)
@@ -283,6 +320,8 @@ def sources(records, platforms, start, end):
                 "url": url,
                 "date": date,
                 "kind": "原帖",
+                "media": media_kind(p, url, title + " " + snippet),
+                "metrics": social_counts(snippet),
             }
         )
         if len(out) == 15:
@@ -316,22 +355,36 @@ def ideas(data, refs):
     return result
 
 
-def brainstorm(query, platforms, boards):
+def lookup(query, platforms):
     from .config import pool
-    from .pipeline import ask, model
+    from .pipeline import model
 
     with pool.connection() as db:
         client = model(db)
     today = datetime.now(CN).date()
-    start, end = (today - timedelta(days=6)).isoformat(), today.isoformat()
+    start, end = (today - timedelta(days=29)).isoformat(), today.isoformat()
     errors = []
     try:
-        records = client.search(query, [SITES[p] for p in platforms], start, end)
+        records = client.search(
+            " ".join(keywords(query)) or query,
+            [SITES[p] for p in platforms],
+            start,
+            end,
+        )
     except HTTPException as e:
         errors.append(e.detail)
         records = None
     refs = sources(records or [], platforms, start, end)
-    mode = "web" if records is not None else "charts"
+    refs.sort(key=lambda ref: (bool(ref["metrics"]), ref["date"]), reverse=True)
+    return client, refs, errors, end
+
+
+def brainstorm(query, platforms, boards):
+    from .pipeline import ask
+
+    client, refs, errors, end = lookup(query, platforms)
+    refs = refs.copy()
+    mode = "web"
     if not refs:
         for b in boards:
             if b["platform"] in platforms:
@@ -356,8 +409,9 @@ def brainstorm(query, platforms, boards):
     payload = ask(
         client,
         "copy",
-        '为自媒体账号策划 3 到 6 个具体、不重复的中文选题，优先从相关原帖找用户痛点、讨论点和可实拍角度，适合所选平台。排除新闻搬运、虚构经历、热度、排名与互动数字。不得声称已核实流行程度。只引用与选题直接相关的资料编号，没有相关依据则 source 为 null，仅提供不依赖时事事实的创作灵感。严格输出 {"ideas":[{"title":"短标题","angle":"针对谁，具体拍什么或写什么","hook":"开头第一句话","source":1}]}，不要输出链接',
+        '为自媒体账号策划 3 个简短、具体、不重复的中文选题，优先从相关原帖找用户痛点、讨论点和可实拍角度，适合所选平台。排除新闻搬运、虚构经历、热度、排名与互动数字。不得声称已核实流行程度。只引用与选题直接相关的资料编号，没有相关依据则 source 为 null，仅提供不依赖时事事实的创作灵感。严格输出 {"ideas":[{"title":"短标题","angle":"针对谁，具体拍什么或写什么","hook":"开头第一句话","source":1}]}，不要输出链接',
         {"query": query, "platforms": platforms, "today": end, "sources": evidence},
+        fast=True,
     )
     return {
         "ideas": ideas(payload, refs),
@@ -408,4 +462,114 @@ async def discover(request: Search):
         "errors": errors,
         "ai": ai,
         "links": {p: search_link(p, query) for p in platforms} if terms else {},
+    }
+
+
+def line(**data):
+    return json.dumps(jsonable_encoder(data), ensure_ascii=False) + "\n"
+
+
+async def events(request):
+    platforms = [request.platform] if request.platform else list(SITES)
+    charts = asyncio.create_task(discover(request.model_copy(update={"ai": False})))
+    web = (
+        asyncio.create_task(asyncio.to_thread(lookup, request.query, platforms))
+        if request.ai
+        else None
+    )
+    pending = {charts}
+    if web:
+        pending.add(web)
+    try:
+        yield line(stage="search")
+        while pending:
+            done, pending = await asyncio.wait(
+                pending, return_when=asyncio.FIRST_COMPLETED
+            )
+            if charts in done:
+                yield line(result=charts.result())
+            if web in done:
+                service, refs, errors, _ = web.result()
+                if service.config.base_url.rstrip("/") not in (
+                    "https://api.moonshot.cn/v1",
+                    "https://api.openai.com/v1",
+                ):
+                    errors.append("当前模型未接入联网搜索，可切换到 Kimi 或 OpenAI")
+                yield line(sources=refs, errors=errors)
+        yield line(stage="done")
+    except HTTPException as exc:
+        yield line(error=exc.detail)
+    except Exception:  # noqa: BLE001 - keep upstream details out of live responses
+        yield line(error="检索中断，请检查模型配置或重试")
+    finally:
+        for task in pending:
+            task.cancel()
+
+
+@router.post("/live")
+async def live(request: Search):
+    if not request.query:
+        raise HTTPException(422, "请输入关键词或账号定位")
+    return StreamingResponse(
+        events(request),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+class Creation(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    query: str = Field(min_length=1, max_length=120)
+    platform: Platform | None = None
+    title: str = Field(min_length=1, max_length=500)
+    excerpt: str = Field("", max_length=1600)
+    url: str = Field("", max_length=2048)
+    media: Literal["视频", "图文", "文字"]
+    account_id: UUID | None = None
+
+
+@router.post("/create")
+def create(v: Creation):
+    from .config import pool
+    from .pipeline import account, ask, model
+
+    if v.url and (not v.platform or not valid_link(v.platform, v.url)):
+        raise HTTPException(422, "来源链接无效")
+    with pool.connection() as db:
+        client = model(db)
+        profile = account(db, v.account_id) if v.account_id else {}
+    instructions = {
+        "视频": "写适合约30秒的短视频口播，首句直接切入，分为4至6个短镜头，每段最多28个字，只给口播，不写镜头编号。",
+        "图文": "写4到6张可独立阅读的图文知识卡，每段一张，每张不超过60字，开篇引入，结尾给行动建议。",
+        "文字": "写一篇结构完整、观点具体、可直接发布的短文，分3到6段，约300字。",
+    }
+    draft = ask(
+        client,
+        "copy",
+        "你是中文内容编辑。基于来源信息提炼主题，重新选择角度，用原创表达写完整成稿。只有标题或关键词时不要假装看过原作，不虚构数据、引语、亲身经历或最新事件。"
+        + instructions[v.media]
+        + '严格输出 JSON {"title":"20字以内的新标题","paragraphs":["正文第一段","正文第二段"]}，不用 Markdown。',
+        {
+            "关键词": v.query,
+            "平台": profile.get("platform") or v.platform,
+            "原题": v.title,
+            "资料": v.excerpt,
+            "定位": {k: profile.get(k) for k in ("persona", "audience", "keywords")},
+        },
+        fast=True,
+    )
+    title = draft.get("title")
+    parts = draft.get("paragraphs")
+    if (
+        not isinstance(title, str)
+        or not title.strip()
+        or not isinstance(parts, list)
+        or not parts
+        or not all(isinstance(x, str) and x.strip() for x in parts)
+    ):
+        raise HTTPException(502, "未收到完整成稿，请检查模型输出")
+    return {
+        "title": title.strip(),
+        "body": "\n\n".join(x.strip() for x in parts),
+        "media": v.media,
     }

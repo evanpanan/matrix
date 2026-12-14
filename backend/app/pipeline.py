@@ -50,7 +50,7 @@ def model(db):
     return LLMClient(cfg, prepare(cfg, row))
 
 
-def ask(client, scene, prompt, data):
+def ask(client, scene, prompt, data, *, fast=False):
     text = client.chat(
         scene,
         [
@@ -64,6 +64,7 @@ def ask(client, scene, prompt, data):
                 "content": json.dumps(data, ensure_ascii=False, default=str)[:24000],
             },
         ],
+        **({"fast":True} if fast else {}),
     )
     try:
         result = json.loads(text.strip().removeprefix("```json").removesuffix("```"))

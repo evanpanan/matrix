@@ -47,11 +47,24 @@ class LLMClient:
         self.config = config
         self.encrypted = encrypted
 
-    def chat(self, scene: Literal["copy", "vision", "review"], messages: list[dict]):
+    def chat(
+        self,
+        scene: Literal["copy", "vision", "review"],
+        messages: list[dict],
+        *,
+        fast=False,
+    ):
         model = getattr(self.config, scene + "_model")
+        body = {"model": model, "messages": messages}
+        if (
+            fast
+            and self.config.base_url.rstrip("/") == "https://api.moonshot.cn/v1"
+            and model in {"kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"}
+        ):
+            body["reasoning_effort"] = "low"
         try:
             with httpx.Client(
-                timeout=90, trust_env=False, follow_redirects=False
+                timeout=60 if fast else 90, trust_env=False, follow_redirects=False
             ) as client:
                 response = client.post(
                     self.config.base_url.rstrip("/") + "/chat/completions",
@@ -59,7 +72,7 @@ class LLMClient:
                         "Authorization": "Bearer "
                         + cipher.decrypt(self.encrypted).decode()
                     },
-                    json={"model": model, "messages": messages},
+                    json=body,
                 )
                 response.raise_for_status()
                 result = response.json()["choices"][0]["message"]["content"]
@@ -82,7 +95,7 @@ class LLMClient:
                 "text_query": query,
                 "sites": sites,
                 "limit": 15,
-                "timeout_seconds": 20,
+                "timeout_seconds": 10,
                 "time_window": {"start": start, "end": end},
             }
         elif base == "https://api.openai.com/v1":
@@ -102,7 +115,7 @@ class LLMClient:
             return None
         try:
             with httpx.Client(
-                timeout=40, trust_env=False, follow_redirects=False
+                timeout=16, trust_env=False, follow_redirects=False
             ) as client:
                 r = client.post(
                     base + path,

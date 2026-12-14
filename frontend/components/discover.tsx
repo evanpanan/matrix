@@ -1,4 +1,5 @@
 "use client";
+import { Creator, Post } from "./creation";
 import Link from "next/link";
 import { useState, useEffect, FormEvent, useRef } from "react";
 import {
@@ -37,20 +38,10 @@ type Board = {
 
   items: Story[];
 };
-type Idea = {
-  title: string;
-  angle: string;
-  hook: string;
-  source: null | {
-    platform: string;
-    title: string;
-    url: string;
-    date: string;
-    kind: string;
-  };
-};
 type Result = {
-  ai?: { ideas: Idea[]; model: string; mode: string; errors: string[] };
+  sources?: Post[];
+  warnings?: string[];
+
   terms: string[];
   boards: Board[];
   errors: string[];
@@ -175,97 +166,71 @@ function Chart({ board: b }: { board: Board }) {
     </section>
   );
 }
-function IdeaCard({
-  idea: i,
-  account,
-  onSaved,
-}: {
-  idea: Idea;
-  account: string;
-  onSaved?: () => void;
-}) {
-  const [status, set] = useState(""),
-    [copied, copy] = useState(false);
-  const ref = i.source;
-  async function save() {
-    if (!ref || !account) return;
-    set("保存中");
-    try {
-      await api("studio/topics", "POST", {
-        account_id: account,
-        ai_idea: true,
-        platform: ref.platform,
-        url: ref.url,
-        title: i.title,
-        body: [i.angle, i.hook, "参考来源 · " + ref.title].join("\n"),
-      });
-      set("已加入");
-      onSaved?.();
-    } catch (e) {
-      set((e as Error).message);
+function preview(query: string, p: string, boards: Board[]): Result {
+  const encoded = encodeURIComponent(query);
+  const links: Record<string, string> = {
+    douyin: "https://www.douyin.com/search/" + encoded + "?type=video",
+    x: "https://x.com/search?q=" + encoded + "&src=typed_query&f=top",
+    xiaohongshu: "https://www.xiaohongshu.com/search_result?keyword=" + encoded,
+  };
+  return {
+    terms: [query],
+    errors: [],
+    links: p ? { [p]: links[p] } : links,
+    boards: boards
+      .filter((b) => !p || b.platform === p)
+      .map((b) => ({
+        ...b,
+        items: b.items.filter((i) =>
+          i.title.toLowerCase().includes(query.toLowerCase()),
+        ),
+      })),
+  };
+}
+
+async function readLive(
+  query: string,
+  platform: string,
+  ai: boolean,
+  signal: AbortSignal,
+  receive: (event: {
+    result?: Result;
+
+    sources?: Post[];
+    errors?: string[];
+    stage?: string;
+  }) => void,
+) {
+  const r = await fetch("/api/studio/live", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query, ai, platform: platform || null }),
+    signal,
+  });
+  if (!r.ok || !r.body)
+    throw Error(
+      (await r.json().catch(() => null))?.detail || "搜索服务暂不可用",
+    );
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "",
+    finished = false;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const e = JSON.parse(line);
+      if (e.error) throw Error(e.error);
+      if (e.stage === "done") finished = true;
+      receive(e);
     }
   }
-  return (
-    <article className="panel flex flex-col gap-3 p-5 min-w-0 break-words">
-      <div className="row">
-        <span className={cn("chip", ref && "good")}>
-          {ref ? names[ref.platform] + " · " + ref.kind : "选题灵感 · 无原帖"}
-        </span>
-        <button
-          className="text-xs text-slate-500 hover:text-emerald-700"
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(
-                [i.title, i.angle, i.hook, ref?.url].filter(Boolean).join("\n"),
-              );
-              copy(true);
-            } catch {
-              set("请手动复制");
-            }
-          }}
-        >
-          {copied ? "已复制" : "复制选题"}
-        </button>
-      </div>
-      <h2 className="leading-7">{i.title}</h2>
-      <p className="leading-6">{i.angle}</p>
-      <div className="rounded-lg bg-slate-50 px-4 py-3 text-sm leading-6">
-        <span className="text-emerald-700 mr-2 font-medium">开场</span>
-        {i.hook}
-      </div>
-      {ref && (
-        <div className="mt-auto border-t pt-3 space-y-3">
-          <a
-            className="block text-sm text-emerald-700 hover:underline"
-            href={ref.url}
-            target="_blank"
-            rel="noreferrer"
-          >
-            {ref.kind === "话题" ? "查看话题" : "查看原帖"} · {ref.title}{" "}
-            <ArrowUpRight className="inline" size={14} />
-          </a>
-          <div className="row flex-wrap text-xs text-slate-500">
-            <span>{ref.date || "发布时间未知"}</span>
-            {account && (
-              <Button
-                variant="outline"
-                disabled={["保存中", "已加入"].includes(status)}
-                onClick={save}
-              >
-                {status === "已加入" || status === "保存中"
-                  ? status
-                  : "加入创作队列"}
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
-      {status && !["保存中", "已加入"].includes(status) && (
-        <p role="alert">{status}</p>
-      )}
-    </article>
-  );
+  if (!finished) throw Error("搜索连接中断，已保留收到的结果");
 }
+
 export default function Discover({
   auto = false,
   accounts = [],
@@ -280,42 +245,109 @@ export default function Discover({
     [busy, lock] = useState(""),
     [result, update] = useState<Result | null>(null),
     [error, notify] = useState(""),
-    [account, setAccount] = useState(""),
     [model, mark] = useState<string>();
-  const seq = useRef(0);
-  async function search(query: string, ai = false, p = platform) {
-    const id = ++seq.current;
-    lock(ai ? "AI 正在检索资料并整理选题…" : "正在读取公开榜单…");
+  const active = useRef<{ key: string; controller: AbortController } | null>(
+    null,
+  );
+  const charts = useRef<Board[]>([]);
+  const cache = useRef(new Map<string, { at: number; data: Result }>());
+  const [cached, setCached] = useState(false);
+  async function search(
+    query: string,
+    ai = false,
+    p = platform,
+    refresh = false,
+  ) {
+    const key = JSON.stringify([p, query, ai]);
+    if (active.current?.key === key) return;
+    active.current?.controller.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    active.current = { key, controller };
     notify("");
-    update(null);
+    setCached(false);
+    const hit = cache.current.get(key);
+    if (!refresh && hit && Date.now() - hit.at < 300000) {
+      active.current = null;
+      lock("");
+      update(hit.data);
+      setCached(true);
+      return;
+    }
+    lock(ai ? "正在搜索「" + query + "」的公开作品…" : "正在读取公开榜单…");
+    let current = preview(query, p, charts.current);
+    update(query ? current : null);
+    const timer = setTimeout(() => controller.abort(), 95000);
     try {
-      const data = await api("studio/discover", "POST", {
-        query,
-        ai,
-        platform: p || null,
+      if (!query) {
+        const data = await api("studio/discover", "POST", {
+          query,
+          ai: false,
+          platform: p || null,
+        });
+        if (!p) charts.current = data.boards;
+        if (!signal.aborted) update(data);
+        return;
+      }
+      await readLive(query, p, ai, signal, (e) => {
+        if (signal.aborted) return;
+
+        if (e.sources)
+          current = { ...current, sources: e.sources, warnings: e.errors };
+        if (e.result) current = { ...current, ...e.result, terms: [query] };
+
+        update(current);
       });
-      if (seq.current === id) update(data);
+      if (
+        !signal.aborted &&
+        current.sources?.length &&
+        !current.warnings?.length
+      ) {
+        if (cache.current.size >= 10)
+          cache.current.delete(cache.current.keys().next().value!);
+        cache.current.set(key, { at: Date.now(), data: current });
+      }
     } catch (e) {
-      if (seq.current === id) notify((e as Error).message);
+      if (active.current?.controller === controller)
+        notify(
+          signal.aborted ? "搜索超时，已保留收到的结果" : (e as Error).message,
+        );
     } finally {
-      if (seq.current === id) lock("");
+      clearTimeout(timer);
+      if (active.current?.controller === controller) {
+        active.current = null;
+        lock("");
+      }
     }
   }
   useEffect(() => {
     api("settings")
       .then((c) => mark(c.configured ? c.copy_model : ""))
-      .catch(() => mark(""));
+      .catch(() => mark(undefined));
     if (auto) search("");
     return () => {
-      seq.current++;
+      active.current?.controller.abort();
+      active.current = null;
     };
   }, [auto]);
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!busy) search(text.trim(), !!text.trim() && !!model);
+    const q = text.trim();
+    search(q, !!q && model !== "");
   }
-  const ai = result?.ai,
-    aid = account || accounts[0]?.id || "";
+  const posts = [...(result?.sources || [])];
+  for (const b of result?.boards || [])
+    for (const item of b.items) {
+      if (item.kind === "笔记" && !posts.some((v) => v.url === item.url))
+        posts.push({
+          platform: b.platform,
+          media: "图文",
+          url: item.url,
+          title: item.title,
+          date: "",
+          metrics: item.metrics,
+        });
+    }
   const boards = result?.boards.filter((b) => b.items.length) || [];
   return (
     <div className="space-y-5">
@@ -324,7 +356,6 @@ export default function Discover({
           {Object.entries({ "": "全部平台", ...names }).map(([id, n]) => (
             <button
               key={id}
-              disabled={!!busy}
               aria-pressed={id === platform}
               className={cn(
                 "font-medium border-b-2 pb-2",
@@ -351,27 +382,34 @@ export default function Discover({
             />
             <input
               aria-label="关键词或账号定位"
-              placeholder="输入关键词或账号定位"
+              enterKeyHint="search"
+              placeholder="输入关键词或账号定位，回车搜索"
               value={text}
               maxLength={120}
               onChange={(e) => edit(e.target.value)}
               className="h-12 sm:pl-11"
             />
           </div>
-          <Button disabled={!!busy || model === undefined} className="h-12">
-            {busy ? (
+          <Button type="submit" className="h-12">
+            {busy &&
+            active.current?.key ===
+              JSON.stringify([
+                platform,
+                text.trim(),
+                !!text.trim() && model !== "",
+              ]) ? (
               <LoaderCircle className="animate-spin" size={16} />
             ) : (
               <Sparkles size={16} />
             )}
-            {text.trim() ? (model ? "AI 搜热点" : "筛热榜") : "看热榜"}
+            {text.trim() ? (model !== "" ? "AI 搜热点" : "筛热榜") : "看热榜"}
           </Button>
         </form>
         <div className="row text-xs flex-wrap gap-3">
-          {model ? (
+          {model !== "" ? (
             <p>
-              {model} · AI
-              搜热点按模型和联网工具用量计费。仅有来源的选题显示链接。
+              {model || "文案模型"} · AI
+              搜索和制作分别计费，点击「做这个选题」才会改写。
             </p>
           ) : (
             <Link className="text-emerald-700" href="/settings">
@@ -382,7 +420,6 @@ export default function Discover({
           {model && text.trim() && (
             <button
               className="text-emerald-700"
-              disabled={!!busy}
               onClick={() => search(text.trim())}
             >
               只筛免费榜单
@@ -391,7 +428,7 @@ export default function Discover({
         </div>
       </section>
       {busy && (
-        <p role="status" className="text-center py-8">
+        <p role="status" className="text-sm text-emerald-700">
           {busy}
         </p>
       )}
@@ -402,47 +439,32 @@ export default function Discover({
       )}
       {result && (
         <>
-          {ai && (
-            <>
-              <div className="row flex-wrap gap-3">
-                <h2>
-                  {result.terms.join(" / ")} · {ai.ideas.length} 个选题
-                </h2>
-                {accounts.length > 0 && (
-                  <select
-                    aria-label="保存到账号"
-                    className="max-w-52"
-                    value={aid}
-                    onChange={(e) => setAccount(e.target.value)}
-                  >
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-              <p className="text-xs leading-5">
-                {ai.model} ·{" "}
-                {ai.mode === "web"
-                  ? "近 7 天联网检索，收录结果不代表平台热度排名。"
-                  : ai.mode === "charts"
-                    ? "基于公开榜单生成，未获取联网搜索原帖。"
-                    : "没有可引用的原帖，以下为创作灵感，未核实热度。"}{" "}
-                {ai.errors.join(" · ")}
-              </p>
-              <div className="grid gap-4 lg:grid-cols-2">
-                {ai.ideas.map((i) => (
-                  <IdeaCard
-                    key={aid + i.title}
-                    idea={i}
-                    account={aid}
-                    onSaved={onSaved}
-                  />
-                ))}
-              </div>
-            </>
+          {cached && (
+            <div className="row text-xs text-slate-500">
+              <span>5 分钟内的搜索结果 · 未重复计费</span>
+              <button
+                className="text-emerald-700"
+                onClick={() => search(text.trim(), true, platform, true)}
+                disabled={!text.trim()}
+              >
+                重新搜索（计费）
+              </button>
+            </div>
+          )}
+          {!!result.warnings?.length && (
+            <p className="text-amber-700 text-sm">
+              {result.warnings.join(" · ")}
+            </p>
+          )}
+          {result.terms.length > 0 && (
+            <Creator
+              key={result.terms.join("/") + platform}
+              posts={posts}
+              ready={!busy}
+              accounts={accounts}
+              query={result.terms.join(" ")}
+              onSaved={onSaved}
+            />
           )}
           {result.terms.length > 0 && (
             <div className="flex gap-2 flex-wrap">
@@ -457,14 +479,7 @@ export default function Discover({
               ))}
             </div>
           )}
-          {!boards.length && !ai && (
-            <p className="panel p-5">
-              {platform === "xiaohongshu"
-                ? "输入关键词，用 AI 搜索小红书公开笔记。"
-                : "公开榜单暂无匹配内容，可更换关键词或使用 AI 搜热点。"}
-            </p>
-          )}
-          {!ai && result.errors.length > 0 && (
+          {!posts.length && result.errors.length > 0 && (
             <p className="text-xs text-amber-700">
               {result.errors.join(" · ")}
             </p>
