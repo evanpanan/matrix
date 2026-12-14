@@ -1,7 +1,11 @@
 import { NextRequest } from "next/server";
 async function proxy(req: NextRequest) {
   const path = req.nextUrl.pathname.slice(4);
-  if (!/^\/(settings(\/test)?|accounts(\/[0-9a-f-]+)?|overview)$/.test(path))
+  if (
+    !/^\/(settings(\/test)?|accounts(\/[0-9a-f-]+)?|overview|studio\/[a-z]+(?:\/[0-9a-f-]+)?)$/.test(
+      path,
+    )
+  )
     return new Response(null, { status: 404 });
   if (
     req.headers.get("sec-fetch-site") === "cross-site" ||
@@ -9,6 +13,16 @@ async function proxy(req: NextRequest) {
       req.headers.get("content-type") !== "application/json")
   )
     return new Response(null, { status: 403 });
+  if (
+    process.env.VERCEL &&
+    (!process.env.API_URL ||
+      !process.env.INTERNAL_TOKEN ||
+      !process.env.STUDIO_PASSWORD)
+  )
+    return Response.json(
+      { detail: "云端后端或访问密码尚未配置" },
+      { status: 503 },
+    );
   try {
     const res = await fetch(
       (process.env.API_URL || "http://127.0.0.1:8000") +
@@ -24,9 +38,12 @@ async function proxy(req: NextRequest) {
         body: req.method === "GET" ? undefined : await req.text(),
       },
     );
-    return new Response(await res.text(), {
+    return new Response(res.body, {
       status: res.status,
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": res.headers.get("content-type") || "application/json",
+        "Cache-Control": "private, no-store",
+      },
     });
   } catch {
     return Response.json({ detail: "后端服务未连接" }, { status: 503 });

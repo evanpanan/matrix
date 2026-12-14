@@ -1,6 +1,6 @@
-# OmniMedia Matrix Studio · Phase 1
+# OmniMedia Matrix Studio · 矩阵运营工作台
 
-本地单管理员版，包含三页工作台、FastAPI 接口、PostgreSQL 初始结构和 Celery 入口。浏览器通过 Next.js 的同源路由访问 FastAPI。只有 API 与 Worker 读取数据库密钥，Redis 用于 Celery broker 和结果存储。
+单管理员版，包含七页工作台、FastAPI、PostgreSQL、Celery Worker 和 Beat 调度器。浏览器通过 Next.js 的同源路由访问 FastAPI。只有 API 与 Worker 读取数据库密钥，Redis 用于 Celery broker 和结果存储。
 
 ## 本地启动
 
@@ -28,7 +28,7 @@ down 默认保留卷。schema.sql 只在 PostgreSQL 数据目录首次初始化�
 
 ## 接口与信任边界
 
-[OpenAPI](http://127.0.0.1:8000/docs) 展示后端契约。直连 API 要提供 X-Studio-Token，浏览器侧统一经 /api 前缀代理，由服务端注入。该令牌只验证服务间调用。前端没有个人登录，所有能访问工作台的人都共享 OWNER_EMAIL 指定的管理员权限。保持回环地址绑定，不对外网开放。生产化前补齐身份认证、租户隔离、授权审计、密钥托管、网络出口限制、备份与迁移流程。
+[OpenAPI](http://127.0.0.1:8000/docs) 展示后端契约。直连 API 要提供 X-Studio-Token，浏览器侧统一经 /api 前缀代理，由服务端注入。该令牌只验证服务间调用。前端支持 STUDIO_PASSWORD 单管理员访问口令，未配置时仅限本地访问。保持回环地址绑定，不对外网开放。生产化前补齐身份认证、租户隔离、授权审计、密钥托管、网络出口限制、备份与迁移流程。
 
 | 方法 | FastAPI 路径 | 行为 |
 |---|---|---|
@@ -50,9 +50,25 @@ down 默认保留卷。schema.sql 只在 PostgreSQL 数据目录首次初始化�
 | post_metrics、account_daily | 24/72 小时累计快照按任务和窗口去重，账号每日播放、互动增量独立汇总，避免累计值重复相加 |
 | ai_reviews | 按账号、时间段或批次记录证据、归因、诊断、关键词建议与采纳时间 |
 
-已实现账号、配置与概览。状态来自库中记录，临期阈值为 3 天。未接入实时 Cookie 探测。其余表供后续开发，未运行采集、授权、生成、发布、指标回收或复盘。TTS、生图仅保存参数。Worker 当前只注册 ping。
+## 运营流程
 
-后续由定时器生成 topic_matches，用户勾选后按账号建稿，Worker 输出待审版本。审核服务应在事务中冻结草稿与素材快照，编辑时递增 revision 并清除审批。发布前还须复核版本、授权和归档状态。平台响应不明确时进入 unknown，先核对远端再决定是否重试。审核触发器仅校验版本与审批状态，不比对 payload 内容。复盘建议需经用户确认才能写回账号。
+1. 配置模型，添加账号。X 使用用户名、Reddit 使用用户名、YouTube 使用频道 ID。账号卡片内输入已有 OAuth 用户令牌，服务会请求官方身份接口，匹配后加密保存。过期需要重新绑定。尚无 OAuth 授权码跳转及自动刷新。
+2. 选题雷达按已授权账号关键词调用 X、YouTube、Reddit 搜索。其他平台可导入原文，或由管理员配置 HTTPS 的 TREND_FEED_URL。接口接收 platform 与 q，返回 data 数组，元素必须有 platform、title、url，可带 body、cover_url、published_at、views、likes、comments、saves。无来源不会生成记录。无播放量时不计算互动率。
+3. 勾选选题及目标账号，选格式并提交。每次批量最多 20 个选题、10 个账号，可能产生模型费用。内容工厂审核前支持编辑、选区重写、重新渲染。卡片用 Playwright 渲染，视频用 Edge TTS、faster-whisper 与 FFmpeg。首次视频生成需下载模型。生图服务须兼容 /images/generations 并返回 b64_json，跨地址须另配 IMAGE_API_KEY。语音目前仅实现 Edge TTS。
+4. 审核确认后方可发布，先用专用测试账号验证平台权限。X 支持文字、串文和至多 4 张图片，Reddit 支持文字社区帖，YouTube 支持视频。官方 API 有权限、配额和应用审核要求，实际发布未在真实账号验证。发布日历用浏览器本地时间，数据库使用 timestamptz。取消尚未执行的任务会退回审核。待核实任务须在平台核对，不自动重试。
+5. Compose 中 Beat 每 10 秒分别派发生成和发布检查，每小时检查 24/72 小时回收窗口，允许延后两小时。只读平台可提供的字段。账号日报和缺失的单篇指标可以手动录入。AUTOMATE=1 额外启用每六小时选题采集和周一 09:00 上海时间的自动复盘，可能产生费用。复盘建议须手动确认才写回人设关键词。
+
+### 国内平台
+
+浏览器 Worker 在 /data/profiles 按账号 UUID 隔离会话，临时二维码位于 /data/qr，截图在 /data/logs。需自行在共享卷 /data/recipes 下按平台名放置经账号后台验证的 JSON 文件（wechat、channels、douyin、xiaohongshu，扩展名 .json）。qr 为二维码选择器，identity 必须精确显示账号 ID，editor 为可信编辑器网址，title、body、publish、result 为定位器，result 应唯一定位本次发布成功的 HTTPS 作品链接。上传需要对应 video、image、cover 和 uploaded 完成标识。仅管理员可写入这些文件。没有已验证选择器时拒绝登录，不预置猜测的发布按钮。当前通用流程不覆盖复杂 iframe、二次确认与平台人工验证，国内指标需手动录入。请遵守各平台授权规则。
+
+### Vercel 部署
+
+使用同一 Git 仓库的两个项目，前端根目录 frontend，后端根目录 backend。FastAPI 入口 index.py。将专用的 Marketplace PostgreSQL 仅接入后端，使用 DATABASE_URL 或 POSTGRES_URL。已有数据库须先检查冲突再执行 schema.sql。全新空库可设置 INIT_EMPTY_DATABASE=1 自动建表，首次成功后移除该变量。不要将通用数据库密码或密钥放入 NEXT_PUBLIC_ 变量。在有公开 Data API 的数据库中须先限制匿名访问。
+
+后端必填 INTERNAL_TOKEN、ENCRYPTION_KEY、数据库连接；前端必填 API_URL（后端 HTTPS 根地址）、相同 INTERNAL_TOKEN 和高强度 ASCII STUDIO_PASSWORD，登录名 admin。前端缺少任一项时拒绝访问业务接口。不要把预览部署接到生产数据库。后端若有部署保护，须允许受信前端服务访问。
+
+仅运行两个 Web 项目时可手动触发 POST /studio/tick，每次执行至多一个到期的已审核 X/Reddit 文字任务和一篇排队文字稿。自动运行须另接受信调度器，使用 X-Studio-Token 请求该端点。普通函数不保存浏览器目录。完整视频、扫码、自动回收与自动排期依赖独立常驻 Worker、Beat、Redis 和 API 与 Worker 共享的持久卷。默认 Docker Compose 包含这些服务，Vercel 部署不会自动提供这些资源。若 Web API 与 Worker 分离，需另行配置共享文件服务或对象存储。
 
 ## 开发和验证
 
@@ -67,56 +83,58 @@ PYTHONPATH=. python tests/smoke.py
 
 验证覆盖鉴权、账号增改归档、重复账号、配置脱敏、模拟模型响应、未审核任务拦截。另已在本地 Chrome 完成新增账号、刷新回读和保存配置的联调。已检查 Compose 语法，未实测整组容器启动或真实供应商。
 
+额外集成测试使用 tests/pipeline.py，安装 Playwright 和 Chromium 后在独立测试库运行。覆盖真实 PNG 渲染、版本锁、撤销重排、去重、单篇指标和采纳复盘建议。模型、令牌身份与发布响应仅在测试过程中替换，前端无测试数据回退。
+
 ## 完整目录
 
 ```text
 omni/
-├── backend/
-│   ├── app/
-│   │   ├── __init__.py
-│   │   ├── config.py
-│   │   ├── llm.py
-│   │   ├── main.py
-│   │   └── worker.py
-│   ├── tests/
-│   │   └── smoke.py
-│   ├── .dockerignore
-│   ├── Dockerfile
-│   ├── requirements.lock
-│   ├── requirements.txt
-│   └── schema.sql
-├── frontend/
-│   ├── app/
-│   │   ├── accounts/
-│   │   │   └── page.tsx
-│   │   ├── api/
-│   │   │   └── [...path]/
-│   │   │       └── route.ts
-│   │   ├── settings/
-│   │   │   └── page.tsx
-│   │   ├── globals.css
-│   │   ├── layout.tsx
-│   │   └── page.tsx
-│   ├── components/
-│   │   ├── ui/
-│   │   │   └── button.tsx
-│   │   └── shell.tsx
-│   ├── lib/
-│   │   └── utils.ts
-│   ├── .dockerignore
-│   ├── Dockerfile
-│   ├── components.json
-│   ├── next-env.d.ts
-│   ├── next.config.js
-│   ├── package-lock.json
-│   ├── package.json
-│   ├── postcss.config.js
-│   ├── tailwind.config.js
-│   └── tsconfig.json
-├── .env.example
-├── .gitignore
-├── README.md
-├── AGENTS.md
-├── bootstrap.py
-└── docker-compose.yml
+  .env.example
+  .gitignore
+  AGENTS.md
+  README.md
+  backend/.dockerignore
+  backend/.vercelignore
+  backend/Dockerfile
+  backend/app/__init__.py
+  backend/app/browser.py
+  backend/app/config.py
+  backend/app/llm.py
+  backend/app/main.py
+  backend/app/pipeline.py
+  backend/app/providers.py
+  backend/app/render.py
+  backend/app/worker.py
+  backend/index.py
+  backend/requirements-media.txt
+  backend/requirements.lock
+  backend/requirements.txt
+  backend/schema.sql
+  backend/tests/pipeline.py
+  backend/tests/smoke.py
+  backend/vercel.json
+  bootstrap.py
+  docker-compose.yml
+  frontend/.dockerignore
+  frontend/Dockerfile
+  frontend/app/[module]/page.tsx
+  frontend/app/accounts/page.tsx
+  frontend/app/api/[...path]/route.ts
+  frontend/app/globals.css
+  frontend/app/layout.tsx
+  frontend/app/page.tsx
+  frontend/app/settings/page.tsx
+  frontend/components.json
+  frontend/components/auth-panel.tsx
+  frontend/components/shell.tsx
+  frontend/components/ui/button.tsx
+  frontend/lib/utils.ts
+  frontend/middleware.ts
+  frontend/next-env.d.ts
+  frontend/next.config.js
+  frontend/package-lock.json
+  frontend/package.json
+  frontend/postcss.config.js
+  frontend/tailwind.config.js
+  frontend/tsconfig.json
 ```

@@ -1,6 +1,7 @@
 name: omnimedia
 x-backend: &backend
-  build: ./backend
+  build: {context: ./backend, target: api}
+  volumes: [media:/data]
   environment:
     DATABASE_URL: postgresql://studio:${POSTGRES_PASSWORD:?}@db:5432/studio
     REDIS_URL: redis://redis:6379/0
@@ -8,6 +9,11 @@ x-backend: &backend
     ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
     OWNER_EMAIL: ${OWNER_EMAIL}
     LLM_HOSTS: ${LLM_HOSTS}
+    TREND_FEED_URL: ${TREND_FEED_URL:-}
+    IMAGE_API_KEY: ${IMAGE_API_KEY:-}
+    AUTOMATE: ${AUTOMATE:-0}
+    VOICE: ${VOICE:-zh-CN-XiaoxiaoNeural}
+    WHISPER_MODEL: ${WHISPER_MODEL:-small}
   depends_on:
     db: {condition: service_healthy}
     redis: {condition: service_healthy}
@@ -45,7 +51,15 @@ services:
       retries: 20
   worker:
     <<: *backend
-    command: celery -A app.worker:celery worker -l INFO -c 2
+    build: {context: ./backend, target: worker}
+    command: celery -A app.worker:celery worker -l INFO -c 2 -Q celery
+  renderer:
+    <<: *backend
+    build: {context: ./backend, target: worker}
+    command: celery -A app.worker:celery worker -l INFO -c 1 -Q media
+  beat:
+    <<: *backend
+    command: celery -A app.worker:celery beat -l INFO -s /tmp/beat
   frontend:
     build: ./frontend
     ports: ["127.0.0.1:3000:3000"]
@@ -55,5 +69,6 @@ services:
     depends_on:
       api: {condition: service_healthy}
 volumes:
+  media:
   pgdata:
   cache:

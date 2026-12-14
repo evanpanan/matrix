@@ -1,4 +1,5 @@
 "use client";
+import AuthPanel from "@/components/auth-panel";
 import { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Plus, X, Search, Pencil, Archive, UsersRound } from "lucide-react";
@@ -189,6 +190,7 @@ export default function Accounts() {
               <small>人设语气</small>
               <div className="line-clamp-3">{a.persona}</div>
             </div>
+            <AuthPanel a={a} refresh={refresh} />
             <div className="row border-t pt-4">
               <Button variant="outline" onClick={() => open(a)}>
                 <Pencil size={15} />

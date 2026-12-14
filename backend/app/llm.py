@@ -1,8 +1,10 @@
 from typing import Literal
+
 import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
-from .config import settings, cipher
+
+from .config import cipher, settings
 
 
 class Config(BaseModel):

@@ -19,10 +19,10 @@ import { cn } from "@/lib/utils";
 const links = [
   ["工作台概览", LayoutDashboard, "/"],
   ["账号矩阵", UsersRound, "/accounts"],
-  ["选题雷达", Radar, ""],
-  ["内容工厂", Clapperboard, ""],
-  ["发布日历", CalendarDays, ""],
-  ["数据复盘", ChartNoAxesCombined, ""],
+  ["选题雷达", Radar, "/radar"],
+  ["内容工厂", Clapperboard, "/studio"],
+  ["发布日历", CalendarDays, "/calendar"],
+  ["数据复盘", ChartNoAxesCombined, "/analytics"],
   ["全局配置", Settings2, "/settings"],
 ] as const;
 export default function Shell({ children }: { children: React.ReactNode }) {
@@ -60,27 +60,20 @@ export default function Shell({ children }: { children: React.ReactNode }) {
                   {i === 0 ? "工作空间" : i === 2 ? "内容运营" : "系统管理"}
                 </div>
               )}
-              {url ? (
-                <Link
-                  onClick={() => set(false)}
-                  href={url}
-                  className={cn(
-                    "flex items-center gap-3 p-3 rounded-lg mb-1 hover:bg-slate-50",
-                    path === url
-                      ? "bg-emerald-50 text-emerald-700 font-semibold"
-                      : "text-slate-600",
-                  )}
-                >
-                  <Icon size={18} />
-                  {name}
-                </Link>
-              ) : (
-                <div className="p-3 flex items-center gap-3 text-slate-400">
-                  <Icon size={18} />
-                  {name}
-                  <small className="ml-auto text-[10px]">待开放</small>
-                </div>
-              )}
+
+              <Link
+                onClick={() => set(false)}
+                href={url}
+                className={cn(
+                  "flex items-center gap-3 p-3 rounded-lg mb-1 hover:bg-slate-50",
+                  path === url
+                    ? "bg-emerald-50 text-emerald-700 font-semibold"
+                    : "text-slate-600",
+                )}
+              >
+                <Icon size={18} />
+                {name}
+              </Link>
             </div>
           ))}
         </nav>
@@ -89,7 +82,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             M
           </b>
           <div>
-            管理员<p className="text-xs mt-1">本地工作空间</p>
+            管理员<p className="text-xs mt-1">矩阵工作空间</p>
           </div>
         </div>
       </aside>

@@ -1,20 +1,35 @@
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from secrets import compare_digest
-from uuid import UUID
 from typing import Literal
-from fastapi import FastAPI, Depends, Header, HTTPException
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
 from .config import pool, settings
-from .llm import Config, prepare, LLMClient
+from .llm import Config, LLMClient, prepare
 
 
 @asynccontextmanager
 async def lifespan(app):
     pool.open(wait=True)
     with pool.connection() as db:
+        if os.getenv("INIT_EMPTY_DATABASE") == "1":
+            db.execute("select pg_advisory_xact_lock(1284321)")
+            if not db.execute(
+                "select exists(select 1 from pg_tables where schemaname=current_schema()) as populated"
+            ).fetchone()["populated"]:
+                schema = (
+                    (Path(__file__).resolve().parents[1] / "schema.sql")
+                    .read_text()
+                    .strip()
+                )
+                db.execute(schema.removeprefix("BEGIN;").removesuffix("COMMIT;"))
         app.state.uid = db.execute(
             """INSERT INTO users(email,display_name) VALUES(%s,'管理员')
             ON CONFLICT(email) DO UPDATE SET email=excluded.email RETURNING id""",
@@ -182,3 +197,8 @@ def overview(days: Literal["7", "30"] = "7"):
             (uid(),),
         ).fetchall()
         return dict(series=series, posts=posts)
+
+
+from .pipeline import router
+
+app.include_router(router)
