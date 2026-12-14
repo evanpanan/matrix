@@ -263,7 +263,8 @@ export default function Settings() {
 }
 
 function RadarSettings() {
-  const [managed, manage] = useState(false),
+  const [fallback, setFallback] = useState(false),
+    [managed, manage] = useState(false),
     [key, edit] = useState(""),
     [enabled, mark] = useState<boolean>(),
     [msg, notify] = useState(""),
@@ -273,6 +274,7 @@ function RadarSettings() {
       .then((v) => {
         mark(v.configured);
         manage(v.managed);
+        setFallback(v.fallback);
       })
       .catch((e) => notify(e.message));
   }, []);
@@ -281,8 +283,16 @@ function RadarSettings() {
     try {
       const r = await api("studio/provider", "PUT", { key: value });
       mark(r.configured);
+      manage(r.managed);
+      setFallback(r.fallback);
       edit("");
-      notify(r.configured ? "密钥已加密保存，未发起付费查询" : "密钥已移除");
+      notify(
+        r.managed
+          ? "已恢复服务器密钥"
+          : r.configured
+            ? "验证通过，密钥已加密保存"
+            : "密钥已移除",
+      );
     } catch (e) {
       notify((e as Error).message);
     } finally {
@@ -309,9 +319,12 @@ function RadarSettings() {
         </a>{" "}
         密钥。仅在确认付费搜索后发送搜索词，每个平台请求一页，按服务商价格计费。
       </p>
-      {managed ? (
-        <p className="text-emerald-700">密钥由生产后端管理</p>
-      ) : (
+      {managed && (
+        <p className="text-emerald-700">
+          当前使用服务器密钥。验证新密钥后，所有作品查询会切换到新密钥。
+        </p>
+      )}{" "}
+      {
         <>
           <label>
             okdata API Key
@@ -328,20 +341,26 @@ function RadarSettings() {
               disabled={busy || !key.trim()}
               onClick={() => save(key.trim())}
             >
-              保存搜索密钥
+              免费验证并保存
             </Button>
-            {enabled && (
+            {enabled && !managed && (
               <Button
                 variant="outline"
                 disabled={busy}
-                onClick={() => confirm("移除作品搜索密钥？") && save("")}
+                onClick={() =>
+                  confirm(
+                    fallback
+                      ? "移除已保存密钥并恢复服务器密钥？"
+                      : "移除作品搜索密钥？",
+                  ) && save("")
+                }
               >
-                移除
+                {fallback ? "恢复服务器密钥" : "移除"}
               </Button>
             )}
           </div>
         </>
-      )}
+      }
       {enabled && (
         <Button
           variant="outline"
@@ -351,7 +370,11 @@ function RadarSettings() {
             notify("");
             try {
               const r = await api("studio/balance");
-              notify("连接正常 · 余额 $" + r.balance + " USD");
+              notify(
+                r.balance == null
+                  ? "连接正常，未返回可显示的余额"
+                  : "连接正常 · 余额 $" + r.balance + " USD",
+              );
             } catch (e) {
               notify((e as Error).message);
             } finally {

@@ -309,15 +309,22 @@ async def balance():
     key = await asyncio.to_thread(secret)
     if not key:
         raise HTTPException(422, "请先配置 okdata")
+    return await check_account(key)
+
+
+async def check_account(key):
     try:
         async with httpx.AsyncClient() as client:
             body = await okdata(client, "account", key)
+        if body.get("code", "ok") != "ok":
+            raise HTTPException(502, "okdata 验证失败")
         data = body.get("data", body)
         value = data.get("balance", data.get("balance_usd"))
         if isinstance(value, dict):
             value = value.get("amount", value.get("available", value.get("usd")))
         if re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", str(value)):
             return {"balance": str(value)}
+        return {"balance": None}
     except httpx.HTTPStatusError as exc:
         raise HTTPException(
             502, f"okdata 验证失败（HTTP {exc.response.status_code}）"
@@ -353,8 +360,10 @@ def managed_key():
 
 
 def secret():
-    if managed_key():
-        return managed_key()
+    return saved_key() or managed_key()
+
+
+def saved_key():
     from .config import pool, cipher
     from .pipeline import owner
 
@@ -369,19 +378,30 @@ def secret():
 
 @router.get("/provider")
 def provider():
-    return {"configured": bool(secret()), "managed": bool(managed_key())}
+    saved = saved_key()
+    return {
+        "configured": bool(saved or managed_key()),
+        "managed": bool(not saved and managed_key()),
+        "fallback": bool(managed_key()),
+    }
 
 
 @router.put("/provider")
-def configure(v: ProviderKey):
-    if managed_key():
-        raise HTTPException(409, "密钥由服务器管理")
-    from .config import pool, cipher
-    from .pipeline import owner
-
+async def configure(v: ProviderKey):
     token = v.key.get_secret_value().strip()
     if token and (not token.isascii() or len(token) > 512 or not token.isprintable()):
         raise HTTPException(422, "密钥格式无效")
+    if token:
+        await check_account(token)
+    elif managed_key() and not await asyncio.to_thread(saved_key):
+        raise HTTPException(409, "无法移除服务器环境变量")
+    return await asyncio.to_thread(save_key, token)
+
+
+def save_key(token):
+    from .config import pool, cipher
+    from .pipeline import owner
+
     with pool.connection() as db:
         db.execute(
             "CREATE TABLE IF NOT EXISTS radar_keys(user_id uuid primary key references users,token bytea not null)"
@@ -393,7 +413,7 @@ def configure(v: ProviderKey):
             )
         else:
             db.execute("delete from radar_keys where user_id=%s", (owner(db),))
-    return {"configured": bool(token)}
+    return provider()
 
 
 async def xhs_mcp(client, query):
@@ -486,6 +506,9 @@ async def discover(request: Search):
             status = (
                 b.response.status_code if isinstance(b, httpx.HTTPStatusError) else None
             )
+            if request.works and status == 401:
+                errors.append(label + " · okdata 密钥无效，请在全局配置更换")
+                continue
             errors.append(
                 label + " 暂不可用" + (f"（HTTP {status}）" if status else "")
             )

@@ -154,10 +154,15 @@ class DiscoveryTests(TestCase):
         from app.discovery import provider, configure, ProviderKey, balance
         from fastapi import HTTPException
 
-        with patch.dict(os.environ, OKDATA_API_KEY="test-only"):
-            self.assertEqual(provider(), {"configured": True, "managed": True})
+        with (
+            patch.dict(os.environ, OKDATA_API_KEY="test-only"),
+            patch("app.discovery.saved_key", return_value=None),
+        ):
+            self.assertEqual(
+                provider(), {"configured": True, "managed": True, "fallback": True}
+            )
             with self.assertRaises(HTTPException):
-                configure(ProviderKey(key=""))
+                asyncio.run(configure(ProviderKey(key="")))
             with patch(
                 "app.discovery.okdata",
                 return_value={"data": {"balance": "1.23", "key": "private"}},
@@ -182,3 +187,20 @@ class DiscoveryTests(TestCase):
 
         asyncio.run(run())
         self.assertEqual(len(ids), 2)
+
+    def test_rotation(self):
+        from app.discovery import configure, ProviderKey, secret
+        from fastapi import HTTPException
+
+        with (
+            patch("app.discovery.check_account", side_effect=HTTPException(502)),
+            patch("app.discovery.save_key") as save,
+        ):
+            with self.assertRaises(HTTPException):
+                asyncio.run(configure(ProviderKey(key="invalid")))
+            save.assert_not_called()
+        with (
+            patch.dict(os.environ, OKDATA_API_KEY="previous"),
+            patch("app.discovery.saved_key", return_value="replacement"),
+        ):
+            self.assertEqual(secret(), "replacement")
