@@ -1,133 +1,59 @@
-name: omnimedia-matrix-studio
-
-x-backend-env: &backend-env
-  DATABASE_URL: postgresql://${POSTGRES_USER:-omnimedia}:${POSTGRES_PASSWORD:?run python3 scripts/init_env.py}@postgres:5432/${POSTGRES_DB:-omnimedia}
-  REDIS_URL: redis://redis:6379/0
-  APP_API_TOKEN: ${APP_API_TOKEN:?run python3 scripts/init_env.py}
-  APP_USER_ID: ${APP_USER_ID:-00000000-0000-4000-8000-000000000001}
-  LLM_ENCRYPTION_KEY: ${LLM_ENCRYPTION_KEY:?run python3 scripts/init_env.py}
-  LLM_ALLOWED_HOSTS: ${LLM_ALLOWED_HOSTS:-api.openai.com}
-
-  RADAR_ALLOWED_HOSTS: ${RADAR_ALLOWED_HOSTS:-www.reddit.com,feeds.bbci.co.uk,news.google.com,hnrss.org,techcrunch.com,youtube.googleapis.com}
-  YOUTUBE_RADAR_API_KEY: ${YOUTUBE_RADAR_API_KEY:-}
-  MEDIA_ROOT: /data/media
-  STUDIO_CARD_RENDERER: ${STUDIO_CARD_RENDERER:-pillow}
-  CHROMIUM_PATH: /usr/bin/chromium
-  ENABLE_EDGE_TTS: ${ENABLE_EDGE_TTS:-false}
-  IMAGE_GENERATION_MODEL: ${IMAGE_GENERATION_MODEL:-}
-  WHISPER_MODEL_PATH: ${WHISPER_MODEL_PATH:-}
-  AUTO_GENERATE: ${AUTO_GENERATE:-false}
-  OFFICIAL_PUBLISH_ENABLED: ${OFFICIAL_PUBLISH_ENABLED:-false}
-  REDDIT_USER_AGENT: ${REDDIT_USER_AGENT:-OmniMedia/1.0 (local operator)}
-  ANALYTICS_API_ENABLED: ${ANALYTICS_API_ENABLED:-false}
-  BACKEND_PORT: ${BACKEND_PORT:-8000}
-  FRONTEND_PORT: ${FRONTEND_PORT:-3000}
-  OAUTH_CALLBACK_ORIGIN: ${OAUTH_CALLBACK_ORIGIN:-}
-  OAUTH_FRONTEND_ORIGIN: ${OAUTH_FRONTEND_ORIGIN:-}
-  OAUTH_X_CLIENT_ID: ${OAUTH_X_CLIENT_ID:-}
-  OAUTH_X_CLIENT_SECRET: ${OAUTH_X_CLIENT_SECRET:-}
-  OAUTH_YOUTUBE_CLIENT_ID: ${OAUTH_YOUTUBE_CLIENT_ID:-}
-  OAUTH_YOUTUBE_CLIENT_SECRET: ${OAUTH_YOUTUBE_CLIENT_SECRET:-}
-  OAUTH_REDDIT_CLIENT_ID: ${OAUTH_REDDIT_CLIENT_ID:-}
-  OAUTH_REDDIT_CLIENT_SECRET: ${OAUTH_REDDIT_CLIENT_SECRET:-}
-  ANALYTICS_WEEKLY_ENABLED: ${ANALYTICS_WEEKLY_ENABLED:-false}
-  ANALYTICS_WEEKLY_AI: ${ANALYTICS_WEEKLY_AI:-false}
-
+name: omnimedia
+x-backend: &backend
+  build: ./backend
+  environment:
+    DATABASE_URL: postgresql://studio:${POSTGRES_PASSWORD:?}@db:5432/studio
+    REDIS_URL: redis://redis:6379/0
+    INTERNAL_TOKEN: ${INTERNAL_TOKEN:?}
+    ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
+    OWNER_EMAIL: ${OWNER_EMAIL}
+    LLM_HOSTS: ${LLM_HOSTS}
+  depends_on:
+    db: {condition: service_healthy}
+    redis: {condition: service_healthy}
 services:
-  postgres:
+  db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-omnimedia}
-      POSTGRES_DB: ${POSTGRES_DB:-omnimedia}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run python3 scripts/init_env.py}
+      POSTGRES_DB: studio
+      POSTGRES_USER: studio
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/schema.sql:/docker-entrypoint-initdb.d/001.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
-      interval: 4s
-      timeout: 4s
-      retries: 20
-
-  redis:
-    image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redis-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 4s
-      timeout: 3s
-      retries: 20
-
-  migrate:
-    image: postgres:16-alpine
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      PGHOST: postgres
-      PGUSER: ${POSTGRES_USER:-omnimedia}
-      PGDATABASE: ${POSTGRES_DB:-omnimedia}
-      PGPASSWORD: ${POSTGRES_PASSWORD:?run python3 scripts/init_env.py}
-    volumes:
-      - ./db:/migrations:ro
-    entrypoint: ["psql"]
-    command: ["-X", "-v", "ON_ERROR_STOP=1", "-v", "bootstrap_user_id=${APP_USER_ID:-00000000-0000-4000-8000-000000000001}", "-f", "/migrations/migrate.sql"]
-
-  backend:
-    build: &python-build
-      context: ./backend
-      args:
-        INSTALL_WHISPER: ${INSTALL_WHISPER:-false}
-    environment:
-      <<: *backend-env
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
-    volumes:
-      - media-data:/data/media
-    ports:
-      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
-    healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()"]
+      test: ["CMD","pg_isready","-U","studio","-h","127.0.0.1"]
       interval: 5s
       timeout: 4s
       retries: 20
-
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes: [cache:/data]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+  api:
+    <<: *backend
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: ["CMD","python","-c","import socket; socket.create_connection(('127.0.0.1',8000),2)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
   worker:
-    build: *python-build
-    environment:
-      <<: *backend-env
-    volumes:
-      - media-data:/data/media
-    depends_on:
-      backend:
-        condition: service_healthy
-    command: ["celery", "-A", "app.worker:celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]
-
-  beat:
-    build: *python-build
-    environment:
-      REDIS_URL: redis://redis:6379/0
-    depends_on:
-      worker:
-        condition: service_started
-    command: ["celery", "-A", "app.worker:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/omni-celerybeat"]
-
+    <<: *backend
+    command: celery -A app.worker:celery worker -l INFO -c 2
   frontend:
     build: ./frontend
+    ports: ["127.0.0.1:3000:3000"]
     environment:
-      API_BASE_URL: http://backend:8000
-      APP_API_TOKEN: ${APP_API_TOKEN:?run python3 scripts/init_env.py}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?}
+      API_URL: http://api:8000
     depends_on:
-      backend:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
-
+      api: {condition: service_healthy}
 volumes:
-  postgres-data:
-  redis-data:
-  media-data:
+  pgdata:
+  cache:

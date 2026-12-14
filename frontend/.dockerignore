@@ -1,9 +1,4 @@
 node_modules
 .next
-.npm-cache
 .env*
 *.tsbuildinfo
-test-results
-screenshots
-.git
-*.log

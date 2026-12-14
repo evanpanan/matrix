@@ -1,21 +1,37 @@
-import { type ClassValue, clsx } from "clsx";
+import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
-export function formatTime(value?: string | null) {
-  if (!value || Number.isNaN(Date.parse(value))) return "未设置";
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(new Date(value));
+export async function api(path: string, method = "GET", body?: unknown) {
+  const r = await fetch("/api/" + path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw Error(data?.detail || "请求失败，请稍后重试");
+  return data;
 }
-export function splitItems(raw: string) {
-  return raw
-    .split(/[,，;；、\n]+/)
-    .map((x) => x.trim())
-    .filter(Boolean);
-}
+export const platforms: Record<string, string> = {
+  wechat: "微信公众号",
+  channels: "微信视频号",
+  douyin: "抖音",
+  xiaohongshu: "小红书",
+  x: "X (Twitter)",
+  youtube: "YouTube",
+  reddit: "Reddit",
+};
+export type Account = {
+  id: string;
+  name: string;
+  platform: string;
+  handle: string;
+  keywords: string[];
+  audience: string;
+  persona: string;
+  benchmarks: string[];
+  state: string;
+  followers: number | null;
+};

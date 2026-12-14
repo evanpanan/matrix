@@ -1,95 +1,184 @@
-from __future__ import annotations
-
 from contextlib import asynccontextmanager
-
-import httpx
-import psycopg
-from fastapi import FastAPI, Request
+from secrets import compare_digest
+from uuid import UUID
+from typing import Literal
+from fastapi import FastAPI, Depends, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from psycopg.rows import dict_row
-from psycopg_pool import AsyncConnectionPool, PoolTimeout
-
-from app import accounts, analytics, distribution, llm_configs, oauth, overview, radar, studio, studio_jobs
-from app import handoff
-from app.config import Settings
-from app.dependencies import DB
-from app.llm import InvalidEndpoint, KeyUnavailable, KeyVault, OpenAICompatibleClient
+from psycopg.errors import UniqueViolation
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from .config import pool, settings
+from .llm import Config, prepare, LLMClient
 
 
-def create_app(cfg: Settings | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
-    @asynccontextmanager
-    async def lifespan(api: FastAPI):
-        config = cfg or Settings()
-        api.state.settings = config
-        api.state.vault = KeyVault(config.llm_encryption_key)
-        pool = AsyncConnectionPool(
-            conninfo=config.database_url.get_secret_value(),
-            open=False, min_size=0, max_size=8, timeout=5,
-            kwargs={"row_factory": dict_row, "connect_timeout": 5, "options": "-c statement_timeout=8000"},
+@asynccontextmanager
+async def lifespan(app):
+    pool.open(wait=True)
+    with pool.connection() as db:
+        app.state.uid = db.execute(
+            """INSERT INTO users(email,display_name) VALUES(%s,'管理员')
+            ON CONFLICT(email) DO UPDATE SET email=excluded.email RETURNING id""",
+            (settings.owner_email,),
+        ).fetchone()["id"]
+    yield
+    pool.close()
+
+
+def auth(x_studio_token: str = Header("")):
+    if not settings.internal_token or not compare_digest(
+        x_studio_token, settings.internal_token
+    ):
+        raise HTTPException(401, "未授权")
+
+
+app = FastAPI(lifespan=lifespan, dependencies=[Depends(auth)])
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(request, exc):
+    return JSONResponse(
+        {"detail": "请检查字段：" + "、".join(str(e["loc"][-1]) for e in exc.errors())},
+        422,
+    )
+
+
+def uid():
+    return app.state.uid
+
+
+def current(db):
+    return db.execute("SELECT * FROM llm_configs WHERE user_id=%s", (uid(),)).fetchone()
+
+
+@app.get("/settings")
+def read():
+    with pool.connection() as db:
+        row = current(db)
+        return {
+            **(
+                Config.model_validate(
+                    {k: row[k] for k in Config.model_fields if k in row}
+                )
+                if row
+                else Config()
+            ).model_dump(exclude={"api_key"}),
+            "configured": bool(row and row["key_cipher"]),
+        }
+
+
+@app.put("/settings")
+def save(config: Config):
+    with pool.connection() as db:
+        key = prepare(config, current(db))
+        db.execute(
+            """INSERT INTO llm_configs(user_id,base_url,key_cipher,copy_model,vision_model,review_model,tts_provider,image_url,image_model)
+          VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(user_id) DO UPDATE SET
+          base_url=excluded.base_url,key_cipher=excluded.key_cipher,copy_model=excluded.copy_model,
+          vision_model=excluded.vision_model,review_model=excluded.review_model,tts_provider=excluded.tts_provider,
+          image_url=excluded.image_url,image_model=excluded.image_model,updated_at=now()""",
+            (
+                uid(),
+                config.base_url.rstrip("/"),
+                key,
+                config.copy_model,
+                config.vision_model,
+                config.review_model,
+                config.tts_provider,
+                config.image_url,
+                config.image_model,
+            ),
         )
-        async with pool, httpx.AsyncClient(
-            timeout=httpx.Timeout(20, connect=5), follow_redirects=False,
-            trust_env=False, transport=transport,
-            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
-        ) as http:
-            api.state.pool = pool
-            api.state.llm = OpenAICompatibleClient(http, config.allowed_hosts)
-            yield
-
-    api = FastAPI(title="OmniMedia Matrix Studio API", version="2.0.0", lifespan=lifespan)
-
-    @api.middleware("http")
-    async def protect_responses(request: Request, call_next):
-        response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        return response
-
-    @api.exception_handler(RequestValidationError)
-    async def validation_error(_: Request, exc: RequestValidationError):
-        # Default validation responses can echo the entire request, including bad API keys.
-        field = exc.errors()[0].get("loc", ("body",))[-1]
-        detail = {
-            "keywords": "请填写 3–5 个不重复的关键词，每项最多 40 字。",
-            "benchmark_accounts": "对标账号最多 20 个，不能重复，每项最多 120 字。",
-            "api_key": "API Key 只能包含可见 ASCII 字符，最长 4096 位。",
-            "platform": "请选择支持的平台。",
-            "scenario": "场景必须是 copy、vision 或 review。",
-        }.get(field, "参数不符合要求，请检查字段、长度和格式。")
-        return JSONResponse(status_code=422, content={"detail": detail})
-
-    @api.exception_handler(InvalidEndpoint)
-    @api.exception_handler(KeyUnavailable)
-    async def config_error(_: Request, exc: Exception):
-        return JSONResponse(status_code=422, content={"detail": str(exc)})
-
-    @api.exception_handler(psycopg.errors.UniqueViolation)
-    async def duplicate(_: Request, exc: Exception):
-        return JSONResponse(status_code=409, content={"detail": "同一平台已存在该账号标识。"})
-
-    @api.exception_handler(psycopg.IntegrityError)
-    async def integrity_error(_: Request, exc: Exception):
-        return JSONResponse(status_code=409, content={"detail": "数据存在冲突，请检查输入或刷新后重试。"})
-
-    @api.exception_handler(psycopg.Error)
-    @api.exception_handler(PoolTimeout)
-    async def database_error(_: Request, exc: Exception):
-        return JSONResponse(status_code=503, content={"detail": "数据库暂不可用，请检查服务与迁移状态。"})
-
-    @api.get("/healthz", include_in_schema=False)
-    async def healthz(db: DB):
-        async with db.connection() as conn:
-            state = await conn.execute("SELECT count(*) AS required FROM schema_migrations WHERE version IN (1,10,12,13,14,15,16)")
-            if (await state.fetchone())["required"] != 7:
-                return JSONResponse(status_code=503, content={"detail":"数据库迁移尚未完成。"})
-        return {"status": "ok"}
-
-    for router in (overview.router, accounts.router, llm_configs.router,
-                   radar.router, studio.router, studio_jobs.router, distribution.router,
-                   analytics.router, oauth.router, handoff.router):
-        api.include_router(router, prefix="/api/v1")
-    return api
+    return {"ok": True}
 
 
-app = create_app()
+@app.post("/settings/test")
+def test(config: Config, scene: Literal["copy", "vision", "review"] = "copy"):
+    with pool.connection() as db:
+        key = prepare(config, current(db))
+    LLMClient(config, key).chat(scene, [{"role": "user", "content": "Reply only OK"}])
+    return {"ok": True}
+
+
+class Account(BaseModel):
+    model_config = ConfigDict(
+        str_strip_whitespace=True, str_min_length=1, extra="forbid"
+    )
+    platform: Literal[
+        "wechat", "channels", "douyin", "xiaohongshu", "x", "youtube", "reddit"
+    ]
+    name: str
+    handle: str
+    keywords: list[str] = Field(min_length=3, max_length=5)
+    audience: str
+    persona: str
+    benchmarks: list[str] = []
+
+    @field_validator("keywords")
+    @classmethod
+    def distinct(cls, v):
+        if len(set(map(str.casefold, v))) != len(v):
+            raise ValueError("重复关键词")
+        return v
+
+
+@app.get("/accounts")
+def accounts():
+    with pool.connection() as db:
+        return db.execute(
+            """SELECT *, CASE WHEN expires_at<=now() THEN 'expired'
+          WHEN expires_at<now()+interval '3 days' THEN 'expiring' ELSE auth_status END AS state
+          FROM social_accounts WHERE user_id=%s AND archived_at IS NULL ORDER BY created_at DESC""",
+            (uid(),),
+        ).fetchall()
+
+
+@app.post("/accounts")
+@app.put("/accounts/{account_id}")
+def write(data: Account, account_id: UUID | None = None):
+    try:
+        with pool.connection() as db:
+            params = dict(data.model_dump(), owner=uid(), id=account_id)
+            if account_id:
+                sql = """UPDATE social_accounts SET name=%(name)s, keywords=%(keywords)s,
+                    audience=%(audience)s,persona=%(persona)s,benchmarks=%(benchmarks)s,updated_at=now()
+                    WHERE id=%(id)s AND user_id=%(owner)s AND archived_at IS NULL
+                    AND platform=%(platform)s AND handle=%(handle)s RETURNING id"""
+            else:
+                sql = """INSERT INTO social_accounts(user_id,platform,name,handle,keywords,audience,persona,benchmarks)
+                    VALUES(%(owner)s,%(platform)s,%(name)s,%(handle)s,%(keywords)s,%(audience)s,%(persona)s,%(benchmarks)s) RETURNING id"""
+            row = db.execute(sql, params).fetchone()
+            if not row:
+                raise HTTPException(404, "账号不存在或身份已变更")
+            return row
+    except UniqueViolation:
+        raise HTTPException(409, "平台账号已存在")
+
+
+@app.delete("/accounts/{account_id}")
+def archive(account_id: UUID):
+    with pool.connection() as db:
+        if not db.execute(
+            "UPDATE social_accounts SET archived_at=now() WHERE id=%s AND user_id=%s AND archived_at IS NULL",
+            (account_id, uid()),
+        ).rowcount:
+            raise HTTPException(404, "账号不存在")
+    return {"ok": True}
+
+
+@app.get("/overview")
+def overview(days: Literal["7", "30"] = "7"):
+    with pool.connection() as db:
+        series = db.execute(
+            """SELECT day, sum(views)::bigint AS views,sum(engagements)::bigint AS engagements
+            FROM account_daily JOIN social_accounts ON account_id=id WHERE user_id=%s AND archived_at IS NULL
+            AND day BETWEEN (now() AT TIME ZONE 'Asia/Shanghai')::date-%s+1 AND (now() AT TIME ZONE 'Asia/Shanghai')::date
+            GROUP BY day ORDER BY day""",
+            (uid(), int(days)),
+        ).fetchall()
+        posts = db.execute(
+            """SELECT a.name,a.platform,d.title,t.status,t.scheduled_at FROM publish_tasks t
+            JOIN content_drafts d ON t.draft_id=d.id JOIN social_accounts a ON d.account_id=a.id
+            WHERE a.user_id=%s AND a.archived_at IS NULL ORDER BY t.created_at DESC LIMIT 8""",
+            (uid(),),
+        ).fetchall()
+        return dict(series=series, posts=posts)
