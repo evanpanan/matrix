@@ -39,12 +39,21 @@ export type Account = AccountWrite & {
   created_at: string;
   updated_at: string;
 };
+export type DecisionKind = "reconcile" | "review" | "handoff";
+export type DecisionItem = {
+  id: string;
+  kind: DecisionKind;
+  title: string;
+  platform: Platform;
+  timestamp: string;
+};
 export type Overview = {
   accounts_total: number;
   llm_configs_total: number;
   drafts_total: number;
   queued_tasks_total: number;
   platform_counts: { platform: Platform; count: number }[];
+  decisions: Record<DecisionKind, number> & { items: DecisionItem[] };
   recent_drafts: {
     id: string;
     title: string;
@@ -72,6 +81,10 @@ export async function api<T>(
     signal,
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (res.status === 401 && typeof window !== "undefined") {
+    window.location.replace("/login?next=" + encodeURIComponent(window.location.pathname));
+    throw Error("会话已过期，请重新登录。");
+  }
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => null);
   if (!res.ok || data === null)

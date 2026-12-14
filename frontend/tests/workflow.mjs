@@ -79,6 +79,7 @@ try {
   await page.goto(base + "/accounts");
   await button("管理授权 " + name).click();
   await button("前往 X 授权").waitFor();
+  assert.equal(await page.getByRole("checkbox", { name: /允许任务按需续期授权/ }).isChecked(), false);
   await page.keyboard.press("Escape");
   await finished();
   await page.goto(base + "/radar");
@@ -120,6 +121,13 @@ try {
     () => document.querySelector('img[alt^="组图预览"]')?.naturalWidth > 0,
   );
   await screenshot("studio");
+  await page.goto(base + "/");
+  const inbox = page.getByRole("region", { name: "待我处理" });
+  const reviewLink = inbox.getByRole("link", { name: new RegExp(title + " · 已校订") });
+  await reviewLink.waitFor();
+  await screenshot("decision-inbox");
+  await reviewLink.click();
+  await page.waitForURL(base + "/studio?draft=" + draft.id);
   await button("审核此版本").click();
   await button("确认审核 v3").click();
   await finished();
@@ -134,7 +142,8 @@ try {
   await screenshot("schedule");
   const task = (await request("schedule")).find((t) => t.draft_id === draft.id);
   assert.equal(task.method, "manual_handoff");
-  await row.click();
+  await page.goto(base + "/schedule?task=" + task.id);
+  await dialog.waitFor();
   await button("取消任务").click();
   await button("确认取消任务").click();
   await finished();
@@ -152,6 +161,7 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 844 });
   for (const path of [
+    "",
     "radar",
     "studio",
     "schedule",
@@ -160,7 +170,7 @@ try {
     await page.goto(base + "/" + path);
     await page.locator("main h1").waitFor();
     await page.waitForLoadState("networkidle");
-    await screenshot(path + "-mobile");
+    await screenshot((path || "overview") + "-mobile");
   }
   assert.deepEqual(errors, []);
   console.log(

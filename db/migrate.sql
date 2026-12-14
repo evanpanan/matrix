@@ -36,4 +36,9 @@ SELECT NOT EXISTS(SELECT 1 FROM schema_migrations WHERE version=15) AS apply_15 
 \ir migrations/015_studio_queue.sql
 INSERT INTO schema_migrations(version) VALUES (15);
 \endif
+SELECT NOT EXISTS(SELECT 1 FROM schema_migrations WHERE version=16) AS apply_16 \gset
+\if :apply_16
+\ir migrations/016_oauth_refresh.sql
+INSERT INTO schema_migrations(version) VALUES (16);
+\endif
 COMMIT;

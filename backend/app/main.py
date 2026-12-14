@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
 from app import accounts, analytics, distribution, llm_configs, oauth, overview, radar, studio, studio_jobs
+from app import handoff
 from app.config import Settings
 from app.dependencies import DB
 from app.llm import InvalidEndpoint, KeyUnavailable, KeyVault, OpenAICompatibleClient
@@ -79,14 +80,14 @@ def create_app(cfg: Settings | None = None, *, transport: httpx.AsyncBaseTranspo
     @api.get("/healthz", include_in_schema=False)
     async def healthz(db: DB):
         async with db.connection() as conn:
-            state = await conn.execute("SELECT count(*) AS required FROM schema_migrations WHERE version IN (1,10,12,13,14,15)")
-            if (await state.fetchone())["required"] != 6:
+            state = await conn.execute("SELECT count(*) AS required FROM schema_migrations WHERE version IN (1,10,12,13,14,15,16)")
+            if (await state.fetchone())["required"] != 7:
                 return JSONResponse(status_code=503, content={"detail":"数据库迁移尚未完成。"})
         return {"status": "ok"}
 
     for router in (overview.router, accounts.router, llm_configs.router,
                    radar.router, studio.router, studio_jobs.router, distribution.router,
-                   analytics.router, oauth.router):
+                   analytics.router, oauth.router, handoff.router):
         api.include_router(router, prefix="/api/v1")
     return api
 

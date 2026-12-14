@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from base64 import urlsafe_b64encode
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from hashlib import sha256
 import os
 import re
@@ -13,24 +13,20 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
+from app.config import HOSTNAME
 from app.dependencies import DB, Owner
+from app.oauth_tokens import PROVIDERS, Tokens, fingerprint, request_tokens, requested_scopes
 
 router = APIRouter(tags=["平台 OAuth"])
-# Provider-owned endpoints, never read from user input.
-PROVIDERS = {
-    "x": ("x.com/i/oauth2/authorize", "api.x.com/2/oauth2/token", ("tweet.read","tweet.write","users.read")),
-    "youtube": ("accounts.google.com/o/oauth2/v2/auth", "oauth2.googleapis.com/token",
-               ("https://www.googleapis.com/auth/youtube.readonly","https://www.googleapis.com/auth/youtube.upload")),
-    "reddit": ("www.reddit.com/api/v1/authorize", "www.reddit.com/api/v1/access_token", ("identity","read","submit")),
-}
 STATE_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
 class OAuthStart(BaseModel):
     model_config=ConfigDict(extra="forbid")
     subreddit: str | None = Field(default=None,max_length=32)
+    offline_access: StrictBool = False
 
 
 def _local_origin(value: str) -> str:
@@ -53,7 +49,23 @@ def _creds(platform: str) -> tuple[str,str]:
     return client_id,client_secret
 
 
+def _operator_origin() -> str | None:
+    value = os.getenv("OPERATOR_ORIGIN")
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    host = parsed.hostname or ""
+    port = parsed.port
+    canonical = f"https://{host}" + (f":{port}" if port and port != 443 else "")
+    if value != canonical or not HOSTNAME.fullmatch(host) or "localhost" in host.split("."):
+        raise ValueError("invalid operator origin")
+    return value
+
+
 def _redirect_uri(platform: str) -> str:
+    private = _operator_origin()
+    if private:
+        return private + f"/api/v1/oauth/callback/{platform}"
     default=f"http://127.0.0.1:{os.getenv('BACKEND_PORT','8000')}"
     return _local_origin(os.getenv("OAUTH_CALLBACK_ORIGIN") or default) + f"/api/v1/oauth/callback/{platform}"
 
@@ -61,22 +73,26 @@ def _redirect_uri(platform: str) -> str:
 def _frontend_result(result: str) -> RedirectResponse:
     try:
         default=f"http://localhost:{os.getenv('FRONTEND_PORT','3000')}"
-        where=_local_origin(os.getenv("OAUTH_FRONTEND_ORIGIN") or default)
+        where=_operator_origin() or _local_origin(os.getenv("OAUTH_FRONTEND_ORIGIN") or default)
     except ValueError:
-        where="http://localhost:3000"
+        where="" if os.getenv("OPERATOR_ORIGIN") else "http://localhost:3000"
     return RedirectResponse(where+"/accounts?"+urlencode({"oauth":result}),status_code=303,headers={
         "Cache-Control":"no-store","Referrer-Policy":"no-referrer"
     })
 
 
-def _authorize_url(platform: str, client_id: str, state: str, verifier: str, callback: str) -> str:
-    authorize,_,scopes=PROVIDERS[platform]
+def _authorize_url(platform: str, client_id: str, state: str, verifier: str, callback: str, *,
+                   offline: bool = False) -> str:
+    authorize=PROVIDERS[platform][0]
+    scopes=requested_scopes(platform, offline)
     parameters=dict(response_type="code",client_id=client_id,redirect_uri=callback,state=state,scope=" ".join(scopes))
     if verifier:
         parameters["code_challenge_method"]="S256"
         parameters["code_challenge"]=urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     if platform=="reddit":
-        parameters["duration"]="temporary"
+        parameters["duration"]="permanent" if offline else "temporary"
+    if platform=="youtube" and offline:
+        parameters.update(access_type="offline", prompt="consent")
     return f"https://{authorize}?{urlencode(parameters)}"
 
 
@@ -84,7 +100,8 @@ def _authorize_url(platform: str, client_id: str, state: str, verifier: str, cal
 async def begin(account_id: UUID, payload: OAuthStart, db: DB, owner: Owner):
     async with db.connection() as conn:
         result=await conn.execute(
-            "SELECT platform,updated_at FROM social_accounts WHERE user_id=%s AND id=%s AND archived_at IS NULL",
+            """UPDATE social_accounts SET updated_at=clock_timestamp() WHERE user_id=%s AND id=%s AND archived_at IS NULL
+               RETURNING platform,updated_at""",
             (owner,account_id),
         )
         account=await result.fetchone()
@@ -100,58 +117,37 @@ async def begin(account_id: UUID, payload: OAuthStart, db: DB, owner: Owner):
         try:
             callback=_redirect_uri(platform)
         except ValueError:
-            raise HTTPException(409,"OAuth 回调地址需要是显式端口的本地地址。") from None
+            raise HTTPException(409,"请检查 OAuth 本地回调地址或 HTTPS 工作台域名。") from None
         state=secrets.token_urlsafe(32)
         verifier=secrets.token_urlsafe(48) if platform in ("x","youtube") else ""
         await conn.execute("DELETE FROM social_oauth_states WHERE user_id=%s AND expires_at<=now()",(owner,))
         await conn.execute(
-            """INSERT INTO social_oauth_states(state_digest,user_id,social_account_id,platform,code_verifier,subreddit,redirect_uri,expected_account_updated_at,expires_at)
-               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,now()+interval '10 minutes')
+            """INSERT INTO social_oauth_states(state_digest,user_id,social_account_id,platform,code_verifier,subreddit,redirect_uri,expected_account_updated_at,offline_access,client_fingerprint,expires_at)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now()+interval '10 minutes')
                ON CONFLICT(user_id,social_account_id) DO UPDATE SET state_digest=excluded.state_digest,
                  code_verifier=excluded.code_verifier,subreddit=excluded.subreddit,redirect_uri=excluded.redirect_uri,
                  platform=excluded.platform,expected_account_updated_at=excluded.expected_account_updated_at,
+                 offline_access=excluded.offline_access,client_fingerprint=excluded.client_fingerprint,
                  expires_at=excluded.expires_at,created_at=now()""",
-            (sha256(state.encode()).digest(),owner,account_id,platform,verifier,subreddit,callback,account["updated_at"]),
+            (sha256(state.encode()).digest(),owner,account_id,platform,verifier,subreddit,callback,account["updated_at"],
+             payload.offline_access,fingerprint(client_id)),
         )
-    return {"authorization_url":_authorize_url(platform,client_id,state,verifier,callback)}
+    return {"authorization_url":_authorize_url(platform,client_id,state,verifier,callback, offline=payload.offline_access)}
+
+
+async def exchange_grant(platform: str, client_id: str, secret: str, record: dict,
+                         code: str, *, transport=None) -> Tokens:
+    form = dict(grant_type="authorization_code", code=code, redirect_uri=record["redirect_uri"])
+    if record["code_verifier"]:
+        form["code_verifier"] = record["code_verifier"]
+    return await request_tokens(platform, client_id, secret, offline=record.get("offline_access", False),
+                                form=form, transport=transport)
 
 
 async def exchange(platform: str, client_id: str, secret: str, record: dict, code: str,
-                   *, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str,datetime]:
-    _,endpoint,scopes=PROVIDERS[platform]
-    form=dict(grant_type="authorization_code",code=code,redirect_uri=record["redirect_uri"])
-    basic=None
-    if platform=="reddit" or (platform=="x" and secret):
-        basic=httpx.BasicAuth(client_id,secret)
-    else:
-        form["client_id"]=client_id
-        if secret:
-            form["client_secret"]=secret
-    if record["code_verifier"]:
-        form["code_verifier"]=record["code_verifier"]
-    async with httpx.AsyncClient(timeout=httpx.Timeout(12,connect=4),trust_env=False,
-                                 follow_redirects=False,transport=transport) as client:
-        async with client.stream("POST",f"https://{endpoint}",data=form,auth=basic,
-                                 headers={"User-Agent":os.getenv("REDDIT_USER_AGENT","OmniMedia/1.0 (local operator)"),
-                                          "Accept":"application/json"}) as response:
-            response.raise_for_status()
-            import json
-            raw=bytearray()
-            async for chunk in response.aiter_bytes():
-                if len(raw)+len(chunk)>64*1024:
-                    raise ValueError("oversized OAuth response")
-                raw.extend(chunk)
-            result=json.loads(raw)
-    token=result["access_token"]
-    expiration=result.get("expires_in")
-    granted=result.get("scope")
-    if (not isinstance(token,str) or not re.fullmatch(r"[!-~]{1,4096}",token)
-        or not isinstance(expiration,(str,int,float)) or not 30<=int(expiration)<=2678400
-        or str(result.get("token_type","bearer")).lower()!="bearer"):
-        raise ValueError("invalid token response")
-    if isinstance(granted,str) and not set(scopes).issubset(set(re.split(r"[\s,]+",granted))):
-        raise ValueError("provider did not grant requested scopes")
-    return token,datetime.now(timezone.utc)+timedelta(seconds=int(expiration))
+                   *, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, datetime]:
+    result = await exchange_grant(platform, client_id, secret, record, code, transport=transport)
+    return result.access, result.expires_at
 
 
 @router.get("/oauth/callback/{platform}", include_in_schema=False)
@@ -168,7 +164,8 @@ async def callback(platform: str, request: Request, db: DB):
             """DELETE FROM social_oauth_states AS s
                WHERE s.state_digest=%s AND s.platform=%s AND s.user_id=%s AND s.expires_at>now()
                  AND EXISTS (SELECT 1 FROM users u WHERE u.id=s.user_id AND u.status='active')
-               RETURNING s.social_account_id,s.code_verifier,s.redirect_uri,s.subreddit,s.expected_account_updated_at""",
+               RETURNING s.social_account_id,s.code_verifier,s.redirect_uri,s.subreddit,s.expected_account_updated_at,
+                         s.offline_access,s.client_fingerprint""",
             (sha256(state.encode()).digest(),platform,owner),
         )
         record=await response.fetchone()
@@ -182,9 +179,13 @@ async def callback(platform: str, request: Request, db: DB):
         if _redirect_uri(platform)!=record["redirect_uri"]:
             raise ValueError("callback wiring changed")
         client,secret=_creds(platform)
-        token,expires_at=await exchange(platform,client,secret,record,code)
+        if record["client_fingerprint"] != fingerprint(client):
+            raise ValueError("OAuth application changed")
+        transport = getattr(request.app.state, "publisher_transport", None)
+        grant = await exchange_grant(platform,client,secret,record,code,transport=transport)
         await bind_access_token(db,owner,record["social_account_id"],request.app.state.settings,
-                                token,expires_at=expires_at,subreddit=record["subreddit"],
+                                grant.access,expires_at=grant.expires_at,subreddit=record["subreddit"],
+                                oauth_grant=grant,transport=transport,
                                 expected_account_updated_at=record["expected_account_updated_at"])
     except (HTTPException,httpx.HTTPError,ValueError,KeyError,TypeError,OverflowError):
         return _frontend_result("failed")

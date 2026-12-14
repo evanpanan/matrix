@@ -1,8 +1,9 @@
+import { apiAccess, flowCookie, operatorConfig } from "@/lib/operator.mjs";
 import {
   safeQuery,
   assetHeaders,
+  handoffHeaders,
   canForward,
-  isAllowedOrigin,
   readJsonBody,
 } from "@/lib/gateway.mjs";
 export const dynamic = "force-dynamic";
@@ -15,10 +16,17 @@ type Context = { params: Promise<{ path: string[] }> };
 async function proxy(request: Request, { params }: Context) {
   const { path } = await params;
   if (!canForward(request.method, path)) return error("不支持此操作。", 404);
-  if (!isAllowedOrigin(request))
-    return error("仅允许从本机工作台发起请求。", 403);
+  const cfg = operatorConfig();
+  const access = apiAccess(request, cfg);
+  if (access !== 200)
+    return error(
+      access === 401 ? "会话已过期，请重新登录。" :
+      cfg.mode === "local" ? "仅允许从本机工作台发起请求。" : "请从工作台的安全入口发起请求。",
+      access,
+    );
   const endpoint = path.join("/");
   const media = path[0] === "drafts" && path[2] === "assets";
+  const archive = path[0] === "schedule" && path[3] === "package";
   const range = media ? request.headers.get("range") : null;
   if (range && !/^bytes=(?:[0-9]{1,10}-[0-9]{0,10}|-[0-9]{1,10})$/.test(range))
     return error("无效的媒体范围。", 416);
@@ -51,9 +59,11 @@ async function proxy(request: Request, { params }: Context) {
       method: request.method,
       headers: {
         Authorization: "Bearer " + token,
-        Accept: media
-          ? "image/png,video/mp4,application/x-subrip"
-          : "application/json",
+        Accept: archive
+          ? "application/zip"
+          : media
+            ? "image/png,video/mp4,application/x-subrip"
+            : "application/json",
         ...(range ? { Range: range } : {}),
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
@@ -70,6 +80,18 @@ async function proxy(request: Request, { params }: Context) {
             : 45000,
       ),
     });
+    if (archive && response.ok) {
+      try {
+        if (response.status !== 200 || !response.body)
+          throw Error("invalid archive");
+        return new Response(response.body, {
+          headers: handoffHeaders(response.headers, path[1]),
+        });
+      } catch {
+        await response.body?.cancel();
+        return error("交接包格式或大小不符合要求。", 415);
+      }
+    }
     if (media && response.ok) {
       try {
         return new Response(response.body, {
@@ -94,6 +116,10 @@ async function proxy(request: Request, { params }: Context) {
         typeof data.detail === "string" ? data.detail : "请检查输入内容。",
         response.status,
       );
+    const outputHeaders = new Headers({ ...noStore, "Content-Type": "application/json; charset=utf-8" });
+    if (cfg.mode === "private" && endpoint.endsWith("/oauth/start")) {
+      outputHeaders.append("Set-Cookie", flowCookie(request, cfg, data.authorization_url));
+    }
     return new Response(
       JSON.stringify(data, (key, value) =>
         /^(?:api_key|api_key_ciphertext|access_token|refresh_token|token|authorization|secret|password|cookie|cookies|client_secret|.*_ciphertext)$/i.test(
@@ -104,10 +130,7 @@ async function proxy(request: Request, { params }: Context) {
       ),
       {
         status: response.status,
-        headers: {
-          ...noStore,
-          "Content-Type": "application/json; charset=utf-8",
-        },
+        headers: outputHeaders,
       },
     );
   } catch {

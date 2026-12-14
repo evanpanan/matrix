@@ -32,6 +32,7 @@ class TopicOut(TopicWrite):
     viral_score: float | None
     score_version: str | None
     matched_keywords: list[str]
+    matched_benchmarks: list[str]
     queued_account_ids: list[UUID]
 
 
@@ -112,14 +113,18 @@ async def _topics(
     # Re-evaluate against the current persona, not just the ingestion-time keyword snapshot.
     rows = await conn.execute(
         f"""
-        WITH words AS (
-            SELECT DISTINCT unnest(keywords) AS word FROM social_accounts
-             WHERE user_id=%(user)s AND archived_at IS NULL
-               AND (%(account)s::uuid IS NULL OR id=%(account)s)
+        WITH personas AS (
+            SELECT platform, keywords, benchmark_accounts FROM social_accounts
+            WHERE user_id=%(user)s AND archived_at IS NULL
+              AND (%(account)s::uuid IS NULL OR id=%(account)s)
+        ), words AS (
+            SELECT DISTINCT unnest(keywords) AS word FROM personas
+        ), authors AS (
+            SELECT DISTINCT platform, unnest(benchmark_accounts) AS author FROM personas
         )
         SELECT v.id, v.title, v.source_platform, v.source_url, v.source_author, v.cover_url,
                v.published_at, v.captured_at, v.views, v.likes, v.comments, v.shares,
-               v.viral_score, v.score_version, m.matches AS matched_keywords,
+               v.viral_score, v.score_version, m.matches AS matched_keywords, b.matches AS matched_benchmarks,
                ARRAY(SELECT DISTINCT d.social_account_id FROM content_drafts d
                      JOIN social_accounts a ON a.id=d.social_account_id AND a.user_id=d.user_id
                      WHERE d.viral_topic_id=v.id AND d.user_id=v.user_id
@@ -130,9 +135,17 @@ async def _topics(
              SELECT ARRAY(SELECT word FROM words
                           WHERE strpos(lower(v.title),lower(word)) > 0 ORDER BY word) AS matches
           ) m
+          CROSS JOIN LATERAL (
+             SELECT ARRAY(SELECT author FROM authors
+                          WHERE platform=v.source_platform
+                            AND v.source_author IS NOT NULL
+                            AND lower(ltrim(btrim(v.source_author),'@')) <> ''
+                            AND lower(ltrim(btrim(v.source_author),'@')) = lower(ltrim(btrim(author),'@'))
+                          ORDER BY author LIMIT 5) AS matches
+          ) b
          WHERE v.user_id=%(user)s
            AND (%(ids)s::uuid[] IS NULL OR v.id=ANY(%(ids)s::uuid[]))
-           AND (%(acct)s::uuid IS NULL OR cardinality(m.matches)>0)
+           AND (%(acct)s::uuid IS NULL OR cardinality(m.matches)>0 OR cardinality(b.matches)>0)
            AND (%(platform)s::text IS NULL OR v.source_platform=%(platform)s)
            AND (%(score)s::numeric IS NULL OR v.viral_score >= %(score)s)
            AND (strpos(lower(v.title), lower(%(q)s)) > 0

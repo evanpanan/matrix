@@ -26,11 +26,13 @@ export function ConnectionPanel({
 }) {
   const op = useOperation(),
     [disconnect, setDisconnect] = useState(false),
-    [community, setCommunity] = useState<string | null>(null);
+    [community, setCommunity] = useState<string | null>(null),
+    [offlineAccess, setOfflineAccess] = useState(false);
   const root = "accounts/" + account.id,
     url = root + "/connection",
     { data, error, refresh } = useResource<Connection>(url);
-  const reddit = account.platform === "reddit",
+  const douyin = account.platform === "douyin",
+    reddit = account.platform === "reddit",
     subreddit = reddit
       ? (community ?? data?.subreddit ?? "").trim()
       : undefined;
@@ -57,18 +59,23 @@ export function ConnectionPanel({
                 {
                   connected: "已授权",
                   unconnected: "未授权",
-                  expired: "授权已过期",
+                  expired: data.refresh_pending ? "正在续期" : data.refresh_enabled ? "令牌已到期 · 可自动续期" : "授权已过期",
                 }[data.auth_status]
               }
               {data.identity && " · " + data.identity}
             </p>
+            {data.refresh_enabled && (
+              <p className="hint">
+                已允许任务按需续期。{data.refresh_expires_at && `续期授权有效至 ${new Date(data.refresh_expires_at).toLocaleString("zh-CN")}。`}
+              </p>
+            )}
             {data.expires_at && (
               <p className="hint">
-                有效期至 {new Date(data.expires_at).toLocaleString("zh-CN")}
+                访问令牌有效期至 {new Date(data.expires_at).toLocaleString("zh-CN")}
               </p>
             )}
             {data.expires_at &&
-              data.auth_status === "connected" &&
+              data.auth_status === "connected" && !data.refresh_enabled &&
               Date.parse(data.expires_at) - Date.now() < 86400000 && (
                 <p className="text-[13px] text-amber-900">
                   授权已到期或将在 24 小时内到期，请及时重新授权。
@@ -99,26 +106,47 @@ export function ConnectionPanel({
                   />
                 </Field>
               )}
-              <Button
-                disabled={op.busy || (reddit && !subreddit)}
-                onClick={() =>
-                  void op.perform("oauth", async () => {
-                    const { authorization_url } = await api<{
-                      authorization_url: string;
-                    }>(root + "/oauth/start", "POST", { subreddit });
-                    window.location.assign(
-                      authorizationLink(account.platform, authorization_url),
-                    );
-                  })
-                }
-              >
-                <Spin show={op.pending === "oauth"} />
-                <ShieldCheck />
-                前往 {platforms[account.platform]} 授权
-              </Button>
+              {douyin ? (
+                <p className="rounded-xl border border-slate-200 p-3 text-sm leading-6 text-slate-700">
+                  抖音开放平台应用须已开通对应权限。账号 ID 填该应用返回的 OpenID，不是公开抖音号。官方投稿仍需通过平台审核，再登记作品链接。
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  <label className="flex min-h-11 items-start gap-3 rounded-xl border border-slate-200 p-3">
+                    <input
+                      type="checkbox"
+                      checked={offlineAccess}
+                      disabled={op.busy}
+                      onChange={(event) => setOfflineAccess(event.target.checked)}
+                      className="mt-1 size-4 accent-emerald-700"
+                    />
+                    <span>
+                      <span className="block text-sm font-medium">允许任务按需续期授权</span>
+                      <span className="hint block">到期后，已授权的发布或数据任务可以申请新令牌。不开启则需要手动重新授权。</span>
+                    </span>
+                  </label>
+                  <Button
+                    disabled={op.busy || (reddit && !subreddit)}
+                    onClick={() =>
+                      void op.perform("oauth", async () => {
+                        const { authorization_url } = await api<{
+                          authorization_url: string;
+                        }>(root + "/oauth/start", "POST", { subreddit, offline_access: offlineAccess });
+                        window.location.assign(
+                          authorizationLink(account.platform, authorization_url),
+                        );
+                      })
+                    }
+                  >
+                    <Spin show={op.pending === "oauth"} />
+                    <ShieldCheck />
+                    前往 {platforms[account.platform]} 授权
+                  </Button>
+                </div>
+              )}
               <details className="rounded-xl border p-4">
                 <summary className="cursor-pointer font-medium">
-                  使用已有的 OAuth 访问令牌
+                  {douyin ? "使用抖音开放平台令牌" : "使用已有的 OAuth 访问令牌"}
                 </summary>
                 <form
                   autoComplete="off"
@@ -153,10 +181,11 @@ export function ConnectionPanel({
                       disabled={op.busy}
                     />
                   </Field>
-                  <Field title="到期时间（选填，本地时间）">
+                  <Field title={douyin ? "令牌到期时间（必填，本地时间）" : "到期时间（选填，本地时间）"}>
                     <Input
                       name="expiry"
                       type="datetime-local"
+                      required={douyin}
                       disabled={op.busy}
                     />
                   </Field>

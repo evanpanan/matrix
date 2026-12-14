@@ -23,6 +23,7 @@ const routes = [
   ],
   [new RegExp("^drafts/" + uuid + "/assets/" + uuid + "$", "i"), ["GET"]],
   [/^schedule$/, ["GET", "POST"]],
+  [new RegExp("^schedule/" + uuid + "/handoff(?:/package)?$"), ["GET"]],
   [new RegExp("^schedule/" + uuid + "/attempts$", "i"), ["GET"]],
   [/^schedule\/run$/, ["POST"]],
   [new RegExp("^schedule/" + uuid + "/(cancel|complete)$", "i"), ["POST"]],
@@ -154,4 +155,34 @@ export function assetHeaders(input) {
   if (input.get("accept-ranges") === "bytes")
     headers.set("Accept-Ranges", "bytes");
   return headers;
+}
+
+export function handoffHeaders(input, id) {
+  const length = Number(input.get("content-length"));
+  const filename = input.get("content-disposition") || "";
+  const valid =
+    /^attachment; filename="matrix-([0-9a-f]{8})-v[1-9][0-9]{0,9}\.zip"$/.exec(
+      filename,
+    );
+  if (
+    input.get("content-type") !== "application/zip" ||
+    !valid ||
+    valid[1] !== id.slice(0, 8) ||
+    !Number.isSafeInteger(length) ||
+    length < 22 ||
+    length > 96 * 1024 * 1024 ||
+    input.has("content-range") ||
+    input.has("content-encoding")
+  )
+    throw Error("invalid archive");
+  return new Headers({
+    "Content-Type": "application/zip",
+    "Content-Length": String(length),
+    // Next may switch streamed routes to chunked transfer and drop Content-Length.
+    "X-Matrix-Archive-Length": String(length),
+    "Content-Disposition": filename,
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+  });
 }

@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import json
 import re
 
 import httpx
 from psycopg.types.json import Jsonb
+
+from app import oauth_refresh
 
 COUNTERS = ("impressions", "views", "likes", "saves", "comments", "shares", "followers_gained")
 FIELDS = (*COUNTERS, "completion_rate")
@@ -45,9 +48,14 @@ async def _fetch(http, platform: str, post_id: str, token: str):
         url = "https://oauth.reddit.com/api/info"
         post_id = "t3_" + post_id.removeprefix("t3_")
         params = {"id": post_id}
-    response = await http.get(url, params=params, headers=headers, follow_redirects=False)
-    response.raise_for_status()
-    data = response.json()
+    async with http.stream("GET", url, params=params, headers=headers, follow_redirects=False) as response:
+        response.raise_for_status()
+        raw = bytearray()
+        async for chunk in response.aiter_bytes():
+            if len(raw) + len(chunk) > 1024 * 1024:
+                raise ValueError("oversized response")
+            raw.extend(chunk)
+    data = json.loads(raw)
     if platform == "youtube":
         video = data["items"][0]
         if video["id"] == post_id:
@@ -74,7 +82,7 @@ async def _claim(db, owner):
         # The two-hour grace period tolerates brief outages, not a retrospective
         # snapshot. A missed window stays empty until manually supplied.
         row = await (await c.execute(
-            """SELECT p.id,p.social_account_id,p.external_post_id,a.platform,w.h
+            """SELECT p.id,p.social_account_id,p.external_post_id,a.platform,a.platform_account_id,w.h
                  FROM publish_tasks p
                  JOIN social_accounts a ON (a.user_id,a.id)=(p.user_id,p.social_account_id)
                  JOIN social_authorizations auth
@@ -86,8 +94,13 @@ async def _claim(db, owner):
                 WHERE p.user_id=%s AND p.status='succeeded' AND u.status='active'
                   AND a.archived_at IS NULL AND a.platform IN ('youtube','x','reddit')
                   AND a.auth_status='connected' AND auth.method='oauth' AND auth.revoked_at IS NULL
-                  AND (a.auth_expires_at IS NULL OR a.auth_expires_at>now())
-                  AND (auth.expires_at IS NULL OR auth.expires_at>now())
+                  AND auth.access_token_ciphertext IS NOT NULL
+                  AND (p.target_snapshot->>'uid' IS NULL OR p.target_snapshot->>'uid'=a.platform_account_id)
+                  AND (auth.refresh_lease IS NULL OR auth.refresh_started_at<=now()-interval '90 seconds')
+                  AND (((a.auth_expires_at IS NULL OR a.auth_expires_at>now())
+                        AND (auth.expires_at IS NULL OR auth.expires_at>now()))
+                      OR (auth.refresh_token_ciphertext IS NOT NULL
+                        AND (auth.refresh_expires_at IS NULL OR auth.refresh_expires_at>now())))
                   AND p.published_at <= now()-make_interval(hours=>w.h)
                   AND p.published_at > now()-make_interval(hours=>w.h+2)
                   AND (mp.user_id IS NULL OR (mp.next_at<=now() AND mp.attempts<4))
@@ -113,6 +126,29 @@ async def _claim(db, owner):
 async def _finish(db, owner, row, counters):
     key = (owner, row["id"], row["h"])
     async with db.connection() as c:
+        # A delayed response from a disconnected or replaced account must not
+        # write metrics or invalidate a newly authorized connection.
+        bound = await (await c.execute(
+            """SELECT a.platform_account_id FROM social_accounts a
+               WHERE a.user_id=%s AND a.id=%s AND a.archived_at IS NULL FOR UPDATE""",
+            (owner, row["social_account_id"]),
+        )).fetchone()
+        if not bound or bound["platform_account_id"] != row["platform_account_id"]:
+            return 0
+        if row.get("credential_ref"):
+            grant = await (await c.execute(
+                """SELECT refresh_token_ciphertext IS NOT NULL AS renewable FROM social_authorizations
+                    WHERE user_id=%s AND social_account_id=%s AND revoked_at IS NULL AND secret_ref=%s""",
+                (owner, row["social_account_id"], row["credential_ref"]),
+            )).fetchone()
+            if not grant:
+                return 0
+            if row.get("unauthorized"):
+                await c.execute(
+                    """UPDATE social_accounts SET auth_expires_at=now(),last_auth_check_at=now(),
+                              auth_status=CASE WHEN %s THEN 'connected' ELSE 'expired' END
+                       WHERE user_id=%s AND id=%s""", (grant["renewable"], owner, row["social_account_id"]),
+                )
         # Use the same lock order as manual edits and recheck task eligibility
         # after the external request has completed.
         task = await c.execute(
@@ -151,10 +187,29 @@ async def _finish(db, owner, row, counters):
         return int(outcome == "captured")
 
 
-async def _token(db, settings, account_id):
+async def _token(db, settings, row, transport):
     from app.publisher_auth import get_access_token
+    owner, account = settings.app_user_id, row["social_account_id"]
     async with db.connection() as c:
-        return await get_access_token(c, settings.app_user_id, account_id, settings)
+        try:
+            renewal = await oauth_refresh.reserve(c, owner, account, settings)
+        except ValueError:
+            # Persist an abandoned rotation's invalidation before surfacing failure.
+            return None
+    if renewal and not await oauth_refresh.renew(db, settings, renewal, transport=transport):
+        return None
+    async with db.connection() as c:
+        await c.execute("SELECT id FROM social_accounts WHERE user_id=%s AND id=%s FOR UPDATE", (owner, account))
+        grant = await (await c.execute(
+            """SELECT auth.secret_ref FROM social_authorizations auth JOIN social_accounts a
+                ON (a.user_id,a.id)=(auth.user_id,auth.social_account_id)
+                WHERE a.user_id=%s AND a.id=%s AND a.platform_account_id=%s AND auth.revoked_at IS NULL""",
+            (owner, account, row["platform_account_id"]),
+        )).fetchone()
+        if not grant:
+            return None
+        row["credential_ref"] = grant["secret_ref"]
+        return await get_access_token(c, owner, account, settings)
 
 
 async def run_due_metrics(db, settings, *, limit=30, transport=None):
@@ -167,9 +222,12 @@ async def run_due_metrics(db, settings, *, limit=30, transport=None):
             if not row:
                 break
             try:
+                token = await _token(db, settings, row, transport)
                 async with asyncio.timeout(11):
-                    token = await _token(db, settings, row["social_account_id"])
                     counters = await _fetch(http, row["platform"], row["external_post_id"], token)
+            except httpx.HTTPStatusError as error:
+                row["unauthorized"] = error.response.status_code == 401
+                counters = None
             except (httpx.HTTPError, ValueError, TimeoutError, LookupError, TypeError, AttributeError):
                 # Do not retain the provider body or a URL containing private parameters.
                 counters = None

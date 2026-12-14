@@ -185,7 +185,14 @@ class DistributionTests(unittest.IsolatedAsyncioTestCase):
         path = "schedule/" + row["id"]
         bad = {"external_post_url": "https://invalid.test/post"}
         self.assertEqual((await self.api.post(path + "/complete", json=bad)).status_code, 422)
-        self.assertEqual((await self.api.post(path + "/complete", json=link)).json()["status"], "succeeded")
+        self.assertEqual((await self.api.post(path + "/complete", json={**link,"published_at":future})).status_code, 422)
+        published = datetime.now(UTC) - timedelta(hours=25)
+        confirmation = {**link, "published_at":published.isoformat()}
+        result = await self.api.post(path + "/complete", json=confirmation)
+        self.assertEqual(result.json()["status"], "succeeded", result.text)
+        self.assertEqual(datetime.fromisoformat(result.json()["published_at"]), published)
+        self.assertEqual((await self.api.post(path + "/complete", json=confirmation)).json()["attempts"], 1)
+        self.assertEqual((await self.api.post(path + "/complete", json={**link,"published_at":future})).status_code, 409)
         self.assertEqual((await self.api.post("schedule", json=self.payload())).status_code, 409)
         self.assertEqual(self.posts, 0)
 

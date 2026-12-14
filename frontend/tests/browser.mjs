@@ -47,6 +47,7 @@ function stub() {
         })),
         recent_drafts: [],
         upcoming_tasks: [],
+        decisions: { review: 0, reconcile: 0, handoff: 0, items: [] },
       });
     if (path === "accounts" && req.method === "GET") return send(accounts);
     if (path === "accounts" && req.method === "POST") {

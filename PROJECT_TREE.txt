@@ -1,101 +1,135 @@
-omnimedia-matrix-studio/
-  .editorconfig
-  .env.example
-  .gitignore
-  PROJECT_TREE.txt
-  README.md
-  backend/.dockerignore
-  backend/.env.example
-  backend/Dockerfile
-  backend/README.md
-  backend/app/__init__.py
-  backend/app/accounts.py
-  backend/app/analytics.py
-  backend/app/analytics_poll.py
-  backend/app/config.py
-  backend/app/dependencies.py
-  backend/app/distribution.py
-  backend/app/llm.py
-  backend/app/llm_configs.py
-  backend/app/main.py
-  backend/app/oauth.py
-  backend/app/overview.py
-  backend/app/publisher_adapters.py
-  backend/app/publisher_auth.py
-  backend/app/radar.py
-  backend/app/radar_feeds.py
-  backend/app/schemas.py
-  backend/app/studio.py
-  backend/app/studio_jobs.py
-  backend/app/studio_media.py
-  backend/app/worker.py
-  backend/app/workflows.py
-  backend/requirements-whisper.in
-  backend/requirements-whisper.txt
-  backend/requirements.in
-  backend/requirements.txt
-  backend/tests/__init__.py
-  backend/tests/test_analytics.py
-  backend/tests/test_api.py
-  backend/tests/test_distribution.py
-  backend/tests/test_llm.py
-  backend/tests/test_oauth.py
-  backend/tests/test_radar.py
-  backend/tests/test_studio.py
-  db/migrate.sql
-  db/migrations/001_initial.sql
-  db/migrations/002_bootstrap.sql
-  db/migrations/010_radar.sql
-  db/migrations/012_publish.sql
-  db/migrations/013_analytics.sql
-  db/migrations/014_oauth.sql
-  db/migrations/015_studio_queue.sql
-  db/smoke.sql
-  docker-compose.yml
-  docs/ARCHITECTURE.md
-  docs/OPERATIONS.md
-  docs/UI-PREVIEW.jpg
-  docs/VALIDATION.md
-  frontend/.dockerignore
-  frontend/.env.example
-  frontend/Dockerfile
-  frontend/README.md
-  frontend/app/accounts/page.tsx
-  frontend/app/analytics/page.tsx
-  frontend/app/api/v1/[...path]/route.ts
-  frontend/app/globals.css
-  frontend/app/layout.tsx
-  frontend/app/page.tsx
-  frontend/app/radar/page.tsx
-  frontend/app/schedule/page.tsx
-  frontend/app/settings/page.tsx
-  frontend/app/studio/page.tsx
-  frontend/components/assets.tsx
-  frontend/components/common.tsx
-  frontend/components/connection.tsx
-  frontend/components/shell.tsx
-  frontend/components/ui/button.tsx
-  frontend/components/ui/dialog.tsx
-  frontend/components/ui/input.tsx
-  frontend/components/workflow.tsx
-  frontend/components.json
-  frontend/lib/api.ts
-  frontend/lib/authorization.mjs
-  frontend/lib/gateway.mjs
-  frontend/lib/use-render-job.ts
-  frontend/lib/utils.ts
-  frontend/lib/workflow.ts
-  frontend/next-env.d.ts
-  frontend/next.config.ts
-  frontend/package-lock.json
-  frontend/package.json
-  frontend/postcss.config.mjs
-  frontend/public/mark.svg
-  frontend/tailwind.config.ts
-  frontend/tests/browser.mjs
-  frontend/tests/gateway.test.mjs
-  frontend/tests/workflow.mjs
-  frontend/tsconfig.json
-  scripts/init_env.py
-  scripts/open_creator_profile.py
-  scripts/smoke_api.py
+OmniMedia Matrix Studio
+
+.editorconfig
+.env.example
+.gitignore
+PROJECT_TREE.txt
+README.md
+backend/.dockerignore
+backend/.env.example
+backend/Dockerfile
+backend/README.md
+backend/app/__init__.py
+backend/app/accounts.py
+backend/app/analytics.py
+backend/app/analytics_poll.py
+backend/app/config.py
+backend/app/dependencies.py
+backend/app/distribution.py
+backend/app/douyin.py
+backend/app/handoff.py
+backend/app/llm.py
+backend/app/llm_configs.py
+backend/app/main.py
+backend/app/oauth.py
+backend/app/oauth_refresh.py
+backend/app/oauth_tokens.py
+backend/app/overview.py
+backend/app/publisher_adapters.py
+backend/app/publisher_auth.py
+backend/app/radar.py
+backend/app/radar_feeds.py
+backend/app/schemas.py
+backend/app/studio.py
+backend/app/studio_jobs.py
+backend/app/studio_media.py
+backend/app/wechat_article.py
+backend/app/worker.py
+backend/app/workflows.py
+backend/requirements-whisper.in
+backend/requirements-whisper.txt
+backend/requirements.in
+backend/requirements.txt
+backend/tests/__init__.py
+backend/tests/test_analytics.py
+backend/tests/test_api.py
+backend/tests/test_distribution.py
+backend/tests/test_douyin.py
+backend/tests/test_handoff.py
+backend/tests/test_llm.py
+backend/tests/test_oauth.py
+backend/tests/test_oauth_refresh.py
+backend/tests/test_radar.py
+backend/tests/test_studio.py
+backend/tests/test_wechat_article.py
+compose.operator.yml
+db/migrate.sql
+db/migrations/001_initial.sql
+db/migrations/002_bootstrap.sql
+db/migrations/010_radar.sql
+db/migrations/012_publish.sql
+db/migrations/013_analytics.sql
+db/migrations/014_oauth.sql
+db/migrations/015_studio_queue.sql
+db/migrations/016_oauth_refresh.sql
+db/smoke.sql
+docker-compose.yml
+docs/ARCHITECTURE.md
+docs/DOUYIN.md
+docs/FEATURES.md
+docs/OAUTH_REFRESH.md
+docs/OPERATIONS.md
+docs/OPERATOR_ACCESS.md
+docs/UI-PREVIEW.jpg
+docs/VALIDATION.md
+docs/WECHAT_HANDOFF.md
+frontend/.dockerignore
+frontend/.env.example
+frontend/Dockerfile
+frontend/README.md
+frontend/app/accounts/page.tsx
+frontend/app/analytics/page.tsx
+frontend/app/api/operator/[action]/route.ts
+frontend/app/api/v1/[...path]/route.ts
+frontend/app/api/v1/oauth/callback/[platform]/route.ts
+frontend/app/globals.css
+frontend/app/layout.tsx
+frontend/app/login/page.tsx
+frontend/app/login/sign-in.tsx
+frontend/app/page.tsx
+frontend/app/radar/page.tsx
+frontend/app/schedule/page.tsx
+frontend/app/settings/page.tsx
+frontend/app/studio/page.tsx
+frontend/components.json
+frontend/components/assets.tsx
+frontend/components/common.tsx
+frontend/components/connection.tsx
+frontend/components/decision-inbox.tsx
+frontend/components/manual-handoff.tsx
+frontend/components/operator-logout.tsx
+frontend/components/shell.tsx
+frontend/components/ui/button.tsx
+frontend/components/ui/dialog.tsx
+frontend/components/ui/input.tsx
+frontend/components/workflow.tsx
+frontend/lib/api.ts
+frontend/lib/authorization.mjs
+frontend/lib/gateway.mjs
+frontend/lib/operator.mjs
+frontend/lib/use-render-job.ts
+frontend/lib/utils.ts
+frontend/lib/wechat-article.mjs
+frontend/lib/workflow.ts
+frontend/next-env.d.ts
+frontend/next.config.ts
+frontend/package-lock.json
+frontend/package.json
+frontend/postcss.config.mjs
+frontend/proxy.ts
+frontend/public/mark.svg
+frontend/tailwind.config.ts
+frontend/tests/browser.mjs
+frontend/tests/gateway.test.mjs
+frontend/tests/handoff.mjs
+frontend/tests/handoff.test.mjs
+frontend/tests/operator-browser.mjs
+frontend/tests/operator.test.mjs
+frontend/tests/wechat-article.test.mjs
+frontend/tests/wechat-browser.mjs
+frontend/tests/workflow.mjs
+frontend/tsconfig.json
+scripts/init_env.py
+scripts/init_operator.py
+scripts/open_creator_profile.py
+scripts/smoke_api.py

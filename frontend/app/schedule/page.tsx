@@ -6,9 +6,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
-  Copy,
   Send,
 } from "lucide-react";
+import { ManualHandoff } from "@/components/manual-handoff";
 import { Assets } from "@/components/assets";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -53,19 +53,28 @@ const channel = (t: Task) =>
 export default function SchedulePage() {
   return (
     <Suspense fallback={<p role="status">正在加载…</p>}>
-      <Schedule />
+      <Route />
     </Suspense>
   );
 }
-function Schedule() {
+function Route() {
   const params = useSearchParams();
+  return (
+    <Schedule
+      key={params.toString()}
+      taskId={params.get("task") ?? ""}
+      draftId={params.get("draft") ?? ""}
+    />
+  );
+}
+function Schedule({ taskId, draftId }: { taskId: string; draftId: string }) {
   const tasks = useResource<Task[]>("schedule"),
     drafts = useResource<Draft[]>("drafts");
   const op = useOperation();
   const [panel, setPanel] = useState<"new" | "run" | "task" | null>(
-    params.get("draft") ? "new" : null,
+    taskId ? "task" : draftId ? "new" : null,
   );
-  const [selected, setSelected] = useState(""),
+  const [selected, setSelected] = useState(taskId.toLowerCase()),
     [day, setDay] = useState(""),
     [filter, setFilter] = useState("");
   const refresh = () => {
@@ -99,6 +108,11 @@ function Schedule() {
   const active = (tasks.data ?? []).filter((t) =>
     ["queued", "scheduled"].includes(t.status),
   );
+  const handoffDue = (t: Task) =>
+    t.method === "manual_handoff" &&
+    ["scheduled", "queued"].includes(t.status) &&
+    !!now &&
+    Date.parse(t.scheduled_at) <= now.getTime();
   const due = active.filter(
     (t) => now && Date.parse(t.scheduled_at) <= now.getTime(),
   );
@@ -130,6 +144,9 @@ function Schedule() {
         </Button>
       </PageTitle>
       {!panel && op.feedback}
+      {panel === "task" && tasks.data && !current && (
+        <Notice error>没有找到该发布任务，请从日历中重新选择。</Notice>
+      )}
       {!tasks.data ? (
         <LoadState error={tasks.error} retry={tasks.refresh} />
       ) : (
@@ -187,7 +204,7 @@ function Schedule() {
                           {dateTime(t.scheduled_at)}
                         </span>
                       </span>
-                      <State status={t.status} />
+                      <TaskState task={t} waiting={handoffDue(t)} />
                       <ChevronRight
                         size={16}
                         className="mt-1 shrink-0 text-slate-400"
@@ -214,12 +231,7 @@ function Schedule() {
               <NextLink href="/studio">打开内容工厂</NextLink>
             </Empty>
           ) : (
-            <Plan
-              items={approved}
-              requested={params.get("draft") ?? ""}
-              op={op}
-              done={done}
-            />
+            <Plan items={approved} requested={draftId} op={op} done={done} />
           )}
         </Drawer>
       )}
@@ -282,7 +294,13 @@ function Schedule() {
           busy={op.busy}
           onClose={close}
         >
-          <TaskDetail task={current} op={op} done={done} now={now} />
+          <TaskDetail
+            key={current.id}
+            task={current}
+            op={op}
+            done={done}
+            now={now}
+          />
         </Drawer>
       )}
     </>
@@ -428,22 +446,39 @@ function Plan({
   );
 }
 function Dispatch({ draft, op, done }: { draft: Draft } & ActionProps) {
-  const conn = useResource<Connection>(
-    "accounts/" + draft.social_account_id + "/connection",
-  );
+  const conn = useResource<
+    Connection & {
+      refresh_enabled?: boolean;
+      refresh_pending?: boolean;
+      refresh_expires_at?: string | null;
+    }
+  >("accounts/" + draft.social_account_id + "/connection");
   const [official, setOfficial] = useState(false),
     [now, setNow] = useState(true),
     [date, setDate] = useState(""),
     [confirmed, setConfirmed] = useState(false);
   const [key, setKey] = useState("");
+  const dueAt = now || !date ? Date.now() : Date.parse(date);
+  const authorized =
+    conn.data?.auth_status === "connected" &&
+    (!conn.data.expires_at || Date.parse(conn.data.expires_at) > dueAt);
+  const renewable =
+    conn.data?.refresh_enabled &&
+    (!conn.data.refresh_expires_at ||
+      Date.parse(conn.data.refresh_expires_at) > dueAt);
   const adapter =
     conn.data?.official_supported &&
     conn.data.official_enabled &&
-    conn.data.auth_status === "connected";
+    (authorized || renewable);
   const compatible =
-    draft.platform === "youtube"
-      ? draft.media_type === "video"
-      : ["x", "reddit"].includes(draft.platform) && draft.media_type === "text";
+    draft.platform === "douyin"
+      ? ["video", "image_set"].includes(draft.media_type)
+      : draft.platform === "youtube"
+        ? draft.media_type === "video"
+        : ["x", "reddit"].includes(draft.platform) &&
+          draft.media_type === "text";
+  const douyinLength = Array.from(draft.title + "\n" + draft.body).length;
+  const tooLong = draft.platform === "douyin" && douyinLength > 1000;
   const reset = () => {
     setConfirmed(false);
     setKey("");
@@ -455,7 +490,7 @@ function Dispatch({ draft, op, done }: { draft: Draft } & ActionProps) {
       onSubmit={(e) => {
         e.preventDefault();
         void op.perform("create", async () => {
-          if (official && (!adapter || !compatible || !confirmed))
+          if (official && (!adapter || !compatible || !confirmed || tooLong))
             throw Error("请先连接账号并确认对外发布。");
           if (!now && (!date || new Date(date).getTime() <= Date.now()))
             throw Error("请选择未来时间。");
@@ -497,17 +532,38 @@ function Dispatch({ draft, op, done }: { draft: Draft } & ActionProps) {
             }}
           >
             <option value="manual_handoff">人工交接 · 到期由我发布</option>
-            <option value="official_api" disabled={!adapter || !compatible}>
+            <option
+              value="official_api"
+              disabled={!adapter || !compatible || tooLong}
+            >
               官方 API · 自动公开发布
             </option>
           </select>
         </Field>
         {!adapter || !compatible ? (
           <p className="hint">
-            官方发布仅适用于已授权且启用的 X / Reddit 文字和 YouTube 视频。
+            官方发布需有效授权，支持 X / Reddit 文字、YouTube
+            视频和抖音图文或视频。
             <NextLink href="/accounts">检查授权</NextLink>
           </p>
         ) : null}
+        {tooLong && (
+          <Notice error>
+            抖音标题、换行和正文共 {douyinLength} 字，官方投稿最多 1000
+            字。请缩短后重新审核或选择人工交接。
+          </Notice>
+        )}
+        {official && conn.data?.refresh_pending && (
+          <p className="hint">正在续期授权，提交前将再次检查。</p>
+        )}
+        {official &&
+          !authorized &&
+          renewable &&
+          !conn.data?.refresh_pending && (
+            <p className="hint">
+              此排期需要自动续期；平台拒绝续期时须重新授权。
+            </p>
+          )}
         {conn.error && <Notice error>{conn.error} 当前仅可人工交接。</Notice>}
         <Field title="执行时间">
           <select
@@ -538,6 +594,13 @@ function Dispatch({ draft, op, done }: { draft: Draft } & ActionProps) {
         {official && draft.platform === "x" && (
           <p className="hint">X 只发布审核后的完整正文，不含工作标题。</p>
         )}
+        {official && draft.platform === "douyin" && (
+          <p className="hint">
+            将按“标题、换行、正文”提交，共 {douyinLength} / 1000 字。视频最大 50
+            MB；图文最多 30 张 PNG，单张最大 20 MB，总计不超过 50
+            MB。提交后请等待平台审核。
+          </p>
+        )}
         {official && draft.platform === "youtube" && (
           <p className="hint">
             YouTube 将以公开视频提交。实际可见性受平台规则限制。
@@ -552,7 +615,10 @@ function Dispatch({ draft, op, done }: { draft: Draft } & ActionProps) {
               checked={confirmed}
               onChange={(e) => setConfirmed(e.target.checked)}
             />
-            我确认通过 {platforms[draft.platform]} 的 {draft.display_name}
+            {draft.platform === "douyin"
+              ? "我拥有所需的发布权利，确认通过"
+              : "我确认通过"}{" "}
+            {platforms[draft.platform]} 的 {draft.display_name}
             {conn.data?.subreddit ? " · r/" + conn.data.subreddit : ""} 账号
             {now ? "立即" : "于 " + date.replace("T", " ")}公开发布审核版本 v
             {draft.current_revision}。
@@ -563,7 +629,8 @@ function Dispatch({ draft, op, done }: { draft: Draft } & ActionProps) {
       <Button
         type="submit"
         disabled={
-          op.busy || (official && (!confirmed || !adapter || !compatible))
+          op.busy ||
+          (official && (!confirmed || !adapter || !compatible || tooLong))
         }
       >
         <Spin show={op.busy} />
@@ -573,6 +640,47 @@ function Dispatch({ draft, op, done }: { draft: Draft } & ActionProps) {
     </form>
   );
 }
+function TaskState({ task, waiting }: { task: Task; waiting: boolean }) {
+  const pendingDouyin =
+    task.status === "needs_reconciliation" &&
+    task.last_error_code === "douyin_awaiting_review";
+  if (waiting || pendingDouyin)
+    return (
+      <span className="inline-flex w-fit shrink-0 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900">
+        {waiting ? "待人工交接" : "待平台审核"}
+      </span>
+    );
+  if (task.status === "succeeded" && task.method === "manual_handoff")
+    return (
+      <span className="inline-flex w-fit shrink-0 rounded-md bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800">
+        人工已确认
+      </span>
+    );
+  return <State status={task.status} />;
+}
+
+const reasons: Record<string, string> = {
+  confirmed_not_published: "已核对未发布",
+  douyin_awaiting_review: "提交成功，等待抖音审核",
+  douyin_create_uncertain: "抖音投稿结果不确定",
+  douyin_upload_failed: "素材上传失败，未投稿",
+  douyin_rejected: "抖音拒绝投稿，请检查权限或内容",
+  approval_or_target_changed: "审核版本或发布账号已变更",
+  video_missing_or_changed: "视频缺失或校验失败",
+  provider_401: "授权已失效，请重新授权",
+  official_publish_disabled: "官方发布未开启",
+  authorization_or_payload_invalid: "请检查授权和稿件格式",
+  claim_expired: "执行超时，请在平台核对",
+  youtube_check_visibility: "请核对 YouTube 视频是否已公开",
+  duplicate_receipt: "此回执已被使用，请在平台核对",
+};
+const attemptLabels: Record<string, string> = {
+  manual_action: "人工核对",
+  succeeded: "官方接口已确认",
+  started: "已开始提交",
+  unknown_outcome: "待人工核对",
+  failed_safe: "未能发布",
+};
 type Attempt = {
   attempt_no: number;
   state: string;
@@ -595,85 +703,135 @@ function TaskDetail({
     canCancel = ["scheduled", "queued"].includes(task.status) || reconciliation;
   const due = !!now && Date.parse(task.scheduled_at) <= now.getTime();
   const manual = task.method === "manual_handoff";
-  const complete =
-    (manual && due && ["scheduled", "queued"].includes(task.status)) ||
-    reconciliation;
+  const waiting =
+    manual && due && ["scheduled", "queued"].includes(task.status);
+  const awaitingDouyin =
+    reconciliation && task.last_error_code === "douyin_awaiting_review";
+  const lastAttempt = attempts.data?.at(-1);
+  const completeForm = (
+    <form
+      className="space-y-3 border-t pt-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const f = new FormData(e.currentTarget);
+        void op.perform("complete", async () => {
+          if (!verify) throw Error("请先核实已发布。");
+          await api<Task>("schedule/" + task.id + "/complete", "POST", {
+            external_post_url: str(f, "url"),
+            published_at: iso(str(f, "published_at")),
+          });
+          return done("已登记平台永久链接。");
+        });
+      }}
+    >
+      <h3 className="font-semibold">
+        {manual ? "3. 登记发布结果" : "核实发布结果"}
+      </h3>
+      <p className="hint">
+        仅登记已公开的作品。实际发布时间将用于计算数据回收窗口。
+      </p>
+      <Field title="已发布内容的永久链接">
+        <Input
+          name="url"
+          type="url"
+          required
+          maxLength={2048}
+          defaultValue={reconciliation ? (task.external_post_url ?? "") : ""}
+          placeholder="https://…"
+          onChange={() => setVerify(false)}
+        />
+      </Field>
+      <Field
+        title="实际发布时间（本机时区）"
+        hint="选填。留空使用本次登记时间；24 / 72 小时数据以此为准。"
+      >
+        <Input
+          name="published_at"
+          type="datetime-local"
+          onChange={() => setVerify(false)}
+        />
+      </Field>
+      <label className="flex min-h-11 items-center gap-2 text-[13px]">
+        <input
+          type="checkbox"
+          className="size-4 shrink-0 accent-emerald-700"
+          checked={verify}
+          onChange={(e) => setVerify(e.target.checked)}
+          required
+        />
+        我已在对应平台核对该账号和公开内容。
+      </label>
+      <Button disabled={op.busy || !verify} type="submit">
+        <Spin show={op.pending === "complete"} />
+        确认已发布
+      </Button>
+    </form>
+  );
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <State status={task.status} />
+        <TaskState task={task} waiting={waiting} />
         <span className="hint">计划时间 {dateTime(task.scheduled_at)}</span>
       </div>
-      <div className="space-y-3 [overflow-wrap:anywhere]">
-        <h3 className="font-semibold">{task.title}</h3>
-        <p className="whitespace-pre-wrap leading-6">{task.body}</p>
-      </div>
-      {draft.data?.current_revision === task.revision && (
-        <Assets draft={draft.data} />
+      {waiting ? (
+        <ManualHandoff task={task} draft={draft.data}>
+          {completeForm}
+        </ManualHandoff>
+      ) : (
+        <>
+          <div className="space-y-3 [overflow-wrap:anywhere]">
+            <h3 className="font-semibold">{task.title}</h3>
+            <p className="whitespace-pre-wrap leading-6">{task.body}</p>
+          </div>
+          {!manual && draft.data?.current_revision === task.revision && (
+            <Assets draft={draft.data} />
+          )}
+          {manual && !due && canCancel && (
+            <p className="hint">
+              到达计划时间后，可在这里下载已审核的交接包、前往平台发布并登记作品链接。
+            </p>
+          )}
+        </>
       )}
-      {task.last_error_code && (
-        <Notice error>最近错误：{task.last_error_code}</Notice>
-      )}
-      {task.external_post_url && (
-        <OpenLink url={task.external_post_url}>查看已发布内容</OpenLink>
-      )}
-      {manual && complete && (
-        <div className="flex flex-wrap items-center gap-3">
-          <Button
-            variant="outline"
-            onClick={() =>
-              void op.perform("copy", async () => {
-                await navigator.clipboard.writeText(
-                  task.title + "\n\n" + task.body,
-                );
-                return "标题和正文已复制。";
-              })
-            }
-          >
-            <Copy />
-            复制内容
-          </Button>
-          <OpenLink url={task.dashboard_url}>去平台发布</OpenLink>
-        </div>
-      )}
-      {reconciliation && (
+      {task.last_error_code && !awaitingDouyin && (
         <Notice error>
-          上次发布结果不确定。请先在平台核对，避免重复发布。
+          {reasons[task.last_error_code] ?? task.last_error_code}
         </Notice>
       )}
-      {complete && (
-        <form
-          className="space-y-3 border-t pt-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const f = new FormData(e.currentTarget);
-            void op.perform("complete", async () => {
-              if (!verify) throw Error("请先核实已发布。");
-              await api<Task>("schedule/" + task.id + "/complete", "POST", {
-                external_post_url: str(f, "url"),
-              });
-              return done("已登记平台永久链接。");
-            });
-          }}
-        >
-          <Field title="已发布内容的永久链接">
-            <Input name="url" type="url" required placeholder="https://…" />
-          </Field>
-          <label className="flex items-center gap-2 text-[13px]">
-            <input
-              type="checkbox"
-              className="size-4 accent-emerald-700"
-              checked={verify}
-              onChange={(e) => setVerify(e.target.checked)}
-              required
-            />
-            我已在对应平台核对该账号和公开内容。
-          </label>
-          <Button disabled={op.busy || !verify} type="submit">
-            <Spin show={op.pending === "complete"} />
-            确认已发布
-          </Button>
-        </form>
+      {task.status === "succeeded" && (
+        <div className="space-y-1 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
+          <p className="text-[13px] font-medium">
+            {manual || lastAttempt?.state === "manual_action"
+              ? "人工核对并登记了作品链接"
+              : lastAttempt?.state === "succeeded"
+                ? "官方接口已返回发布回执"
+                : "已登记发布结果"}
+          </p>
+          <p className="text-xs">{dateTime(task.published_at)}</p>
+        </div>
+      )}
+      {task.external_post_url && (
+        <OpenLink url={task.external_post_url}>
+          {reconciliation ? "前往核实作品状态" : "查看已发布内容"}
+        </OpenLink>
+      )}
+      {reconciliation && (
+        <>
+          {awaitingDouyin ? (
+            <div
+              role="status"
+              className="rounded-xl bg-amber-50 p-4 text-[13px] leading-6 text-amber-950"
+            >
+              已提交抖音，审核通过后请核对公开作品的永久链接和实际发布时间。审核中不要重复投稿，也不要取消排期。
+            </div>
+          ) : (
+            <Notice error>
+              上次发布结果不确定。请先在平台核对，避免重复发布。
+            </Notice>
+          )}
+          <OpenLink url={task.dashboard_url}>去平台核对</OpenLink>
+          {completeForm}
+        </>
       )}
       {op.feedback}
       {canCancel && (
@@ -686,7 +844,9 @@ function TaskDetail({
                 checked={confirm}
                 onChange={(e) => setConfirm(e.target.checked)}
               />
-              我已在平台核实此次内容未发布。
+              {awaitingDouyin
+                ? "已确认抖音审核未通过，且该投稿不会再发布。"
+                : "我已在平台核实此次内容未发布。"}
             </label>
           )}
           <Button
@@ -724,7 +884,9 @@ function TaskDetail({
           attempts.data.map((a) => (
             <p className="hint" key={a.attempt_no}>
               第 {a.attempt_no} 次 · {dateTime(a.started_at)} ·{" "}
-              {statusNames[a.state] ?? a.state} {a.sanitized_error_code}
+              {attemptLabels[a.state] ?? statusNames[a.state] ?? a.state}{" "}
+              {a.sanitized_error_code &&
+                (reasons[a.sanitized_error_code] ?? a.sanitized_error_code)}
             </p>
           ))
         ) : (

@@ -1,4 +1,4 @@
-"""One approved revision → one intent → at most one outbound request.
+"""One approved revision → one intent → at most one publication request.
 
 Commit the claim *before* starting the remote operation. A lost response, worker
 crash, or unrecognized receipt requires a human to reconcile, never auto-retry.
@@ -18,7 +18,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 from pydantic import AwareDatetime, Field, StrictBool
 
-from app import publisher_auth
+from app import publisher_auth, oauth_refresh
 from app.config import Settings
 from app.dependencies import DB, Config, Owner
 from app.publisher_adapters import Outcome, permalink, publish, validate_payload
@@ -40,6 +40,7 @@ class Schedule(Input):
 
 class Completion(Input):
     external_post_url: str = Field(min_length=10, max_length=2048)
+    published_at: AwareDatetime | None = None
 
 
 class Cancellation(Input):
@@ -98,7 +99,15 @@ async def _approved(conn, owner, draft_id, revision, approval_id=None):
     return await (await conn.execute(
         """SELECT d.user_id, d.id AS draft_id, d.media_type, d.social_account_id, r.revision, r.title, r.body,
                   ap.id AS approval_id, a.platform,a.handle,a.platform_account_id,a.auth_expires_at,
-                  s.subreddit, s.secret_ref, m.object_key, m.sha256
+                  s.subreddit, s.secret_ref, m.object_key, m.sha256, m.duration_ms,
+                  CASE WHEN a.platform='douyin' AND d.media_type='image_set' THEN (
+                      SELECT jsonb_agg(jsonb_build_object(
+                          'position',i.position,'object_key',i.object_key,'sha256',i.sha256,'mime_type',i.mime_type
+                      ) ORDER BY i.position)
+                      FROM media_assets i
+                      WHERE (i.user_id,i.draft_id,i.revision)=(r.user_id,r.draft_id,r.revision)
+                        AND i.kind='image'
+                  ) END AS images
            FROM content_drafts d JOIN users u ON u.id=d.user_id AND u.status='active'
            JOIN social_accounts a ON (a.user_id,a.id)=(d.user_id,d.social_account_id) AND a.archived_at IS NULL
            JOIN content_revisions r ON (r.user_id,r.draft_id,r.revision)=(d.user_id,d.id,d.current_revision)
@@ -121,6 +130,10 @@ def _snapshot(row, method):
               "digest": hashlib.sha256(content).hexdigest()}
     if method == "official_api":
         target.update(uid=row["platform_account_id"], subreddit=row["subreddit"])
+        if row["platform"] == "douyin" and row["media_type"] == "image_set":
+            target["image_digest"] = hashlib.sha256(
+                json.dumps(row["images"], sort_keys=True).encode()
+            ).hexdigest()
     return target
 
 
@@ -155,12 +168,13 @@ async def schedule(payload: Schedule, db: DB, owner: Owner, cfg: Config):
                 validate_payload(row)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
-            try:
-                await get_access_token(conn, owner, row["social_account_id"], cfg)
-            except ValueError:
-                raise HTTPException(409, "请先连接有效的平台授权。") from None
-            if row["auth_expires_at"] and row["auth_expires_at"] <= due:
-                raise HTTPException(409, "授权将在排期前过期，请重新授权或改用人工交接。")
+            if not await oauth_refresh.covers_due(conn, owner, row["social_account_id"], cfg, due):
+                try:
+                    await get_access_token(conn, owner, row["social_account_id"], cfg)
+                except ValueError:
+                    raise HTTPException(409, "请先连接有效的平台授权。") from None
+                if row["auth_expires_at"] and row["auth_expires_at"] <= due:
+                    raise HTTPException(409, "授权将在排期前过期，请重新授权或改用人工交接。")
         inserted = await (await conn.execute(
             """INSERT INTO publish_tasks
                (user_id,draft_id,revision,approval_id,social_account_id,method,scheduled_at,available_at,
@@ -225,7 +239,11 @@ async def complete(task_id: UUID, payload: Completion, db: DB, owner: Owner):
     async with db.connection() as conn:
         task = await _lock(conn, owner, task_id)
         if task["status"] == "succeeded" and task["external_post_url"] == payload.external_post_url:
+            if payload.published_at is not None and payload.published_at != task["published_at"]:
+                raise HTTPException(409, "作品已登记，不能重新指定发布时间。")
             return await _task(conn, owner, task_id)
+        if payload.published_at and payload.published_at > datetime.now(UTC):
+            raise HTTPException(422, "实际发布时间不能在未来。")
         manual = task["method"] == "manual_handoff" and task["status"] in ("queued", "scheduled")
         if not (manual or task["status"] == "needs_reconciliation") or task["scheduled_at"] > datetime.now(UTC):
             raise HTTPException(409, "仅可确认已到期的人工交接或待核实的发布。")
@@ -236,11 +254,19 @@ async def complete(task_id: UUID, payload: Completion, db: DB, owner: Owner):
             post_id = permalink(row["platform"], payload.external_post_url)
         except ValueError:
             raise HTTPException(422, "请填写目标平台的 HTTPS 作品永久链接。") from None
+        if row["platform"] == "douyin" and task["method"] == "official_api":
+            from urllib.parse import urlsplit
+            # A v.douyin.com short code is not a stable work ID. Do not
+            # overwrite a numeric receipt with another work or share token.
+            if (urlsplit(payload.external_post_url).hostname not in ("douyin.com", "www.douyin.com")
+                    or not post_id.isascii() or not post_id.isdigit() or len(post_id) > 24
+                    or (task["external_post_id"] and task["external_post_id"] != post_id)):
+                raise HTTPException(422, "请填写与本次投稿一致的抖音作品完整链接，不支持短链接。")
         try:
             await conn.execute(
                 """UPDATE publish_tasks SET status='succeeded',attempts=attempts+1,external_post_id=%s,
-                   external_post_url=%s,published_at=now(),last_error_code=NULL,updated_at=now()
-                   WHERE user_id=%s AND id=%s""", (post_id,payload.external_post_url,owner,task_id)
+                   external_post_url=%s,published_at=coalesce(%s::timestamptz,now()),last_error_code=NULL,updated_at=now()
+                   WHERE user_id=%s AND id=%s""", (post_id,payload.external_post_url,payload.published_at,owner,task_id)
             )
         except psycopg.errors.UniqueViolation:
             raise HTTPException(409, "该作品链接已关联其他发布任务。") from None
@@ -264,14 +290,20 @@ async def _expire_claims(conn, owner):
     return len(expired)
 
 
-async def _claim(conn, owner, settings):
+async def _claim(conn, owner, settings, *, after_refresh=None):
     task = await (await conn.execute(
         """SELECT t.* FROM publish_tasks t
            JOIN content_drafts d ON (d.user_id,d.id)=(t.user_id,t.draft_id)
            JOIN social_accounts a ON (a.user_id,a.id)=(t.user_id,t.social_account_id)
            WHERE t.user_id=%s AND t.scheduled_at<=now() AND t.available_at<=now()
              AND (t.status='scheduled' OR (t.status='queued' AND t.method='official_api'))
-           ORDER BY t.available_at,t.scheduled_at,t.id LIMIT 1 FOR UPDATE OF d,a,t SKIP LOCKED""", (owner,)
+             AND (%s::uuid IS NULL OR t.id=%s)
+             AND (t.method!='official_api' OR NOT EXISTS (
+                   SELECT 1 FROM social_authorizations s
+                    WHERE (s.user_id,s.social_account_id)=(a.user_id,a.id)
+                      AND s.refresh_started_at>now()-interval '90 seconds'))
+           ORDER BY t.available_at,t.scheduled_at,t.id LIMIT 1 FOR UPDATE OF d,a,t SKIP LOCKED""",
+        (owner, after_refresh, after_refresh)
     )).fetchone()
     if not task:
         return None
@@ -287,7 +319,13 @@ async def _claim(conn, owner, settings):
     else:
         try:
             validate_payload(row)
+            if after_refresh is None:
+                renewal = await oauth_refresh.reserve(conn, owner, row["social_account_id"], settings)
+                if renewal:
+                    return {"renewal": renewal, "id": task["id"]}
             token = await get_access_token(conn, owner, row["social_account_id"], settings)
+        except oauth_refresh.Busy:
+            return {}
         except ValueError:
             error = "authorization_or_payload_invalid"
     attempt = task["attempts"] + 1
@@ -311,8 +349,11 @@ async def _claim(conn, owner, settings):
 async def _finish(conn, owner, operation, outcome: Outcome):
     if outcome.code == "provider_401":
         # A delayed 401 from the previous credential must not invalidate a fresh one.
+        await conn.execute("SELECT id FROM social_accounts WHERE user_id=%s AND id=%s FOR UPDATE",
+                           (owner, operation["row"]["social_account_id"]))
         await conn.execute(
-            """UPDATE social_accounts a SET auth_status='expired',last_auth_check_at=now(),updated_at=now()
+            """UPDATE social_accounts a SET auth_status=CASE WHEN s.refresh_token_ciphertext IS NULL
+                       THEN 'expired' ELSE 'connected' END,auth_expires_at=now(),last_auth_check_at=now()
                FROM social_authorizations s WHERE (s.user_id,s.social_account_id)=(a.user_id,a.id)
                AND a.user_id=%s AND a.id=%s AND s.secret_ref=%s""",
             (owner, operation["row"]["social_account_id"], operation["row"]["secret_ref"])
@@ -327,9 +368,9 @@ async def _finish(conn, owner, operation, outcome: Outcome):
     if result.rowcount:
         state = {"succeeded": "succeeded", "failed": "failed_safe", "needs_reconciliation": "unknown_outcome"}
         await conn.execute(
-            """UPDATE publish_attempts SET state=%s,sanitized_error_code=%s,finished_at=now()
+            """UPDATE publish_attempts SET state=%s,sanitized_error_code=%s,provider_request_id=%s,finished_at=now()
                WHERE user_id=%s AND task_id=%s AND attempt_no=%s""",
-            (state[outcome.status], outcome.code, owner, operation["id"], operation["attempt"])
+            (state[outcome.status], outcome.code, outcome.provider_request_id, owner, operation["id"], operation["attempt"])
         )
 
 
@@ -345,6 +386,14 @@ async def run_due(pool: AsyncConnectionPool, owner: UUID, settings: Settings, *,
         processed += 1
         if not operation:
             continue
+        if "renewal" in operation:
+            # No durable publish claim or HTTP write until the exact intent, human
+            # approval, feature flag and target have all been checked a second time.
+            await oauth_refresh.renew(pool, settings, operation["renewal"], transport=transport)
+            async with pool.connection() as conn:
+                operation = await _claim(conn, owner, settings, after_refresh=operation["id"])
+            if not operation:
+                continue
         # No transaction or lock across network I/O. Edits, cancellations and target
         # switches are blocked once this exact claim is durable.
         outcome = await publish(operation["row"], operation["token"], transport=transport)

@@ -317,8 +317,7 @@ function AccountMatrix() {
           </section>
           <p className="flex items-start gap-2 text-[13px] leading-5 text-slate-600">
             <Info className="mt-0.5 size-4 shrink-0" />
-            点击授权状态管理 X、YouTube 和 Reddit
-            的官方授权。其他平台可在排期后前往官方创作中心人工发布。
+            点击授权状态管理 X、YouTube、Reddit 和抖音的官方授权。尚未授权或不支持官方接口的内容，仍可前往平台创作中心人工发布。
           </p>
         </>
       )}
@@ -378,6 +377,7 @@ function AccountEditor({
   const [dirty, setDirty] = useState(false);
   const [discard, setDiscard] = useState(false);
   const [keywords, setKeywords] = useState(item?.keywords.join("，") ?? "");
+  const [editorPlatform, setEditorPlatform] = useState(initial.platform);
   const close = () => {
     if (!saving) {
       if (dirty) setDiscard(true);
@@ -469,7 +469,8 @@ function AccountEditor({
               <select
                 name="platform"
                 className="field mt-2"
-                defaultValue={initial.platform}
+                value={editorPlatform}
+                onChange={(event) => setEditorPlatform(event.target.value as Platform)}
                 disabled={!!item}
                 required
               >
@@ -500,8 +501,9 @@ function AccountEditor({
                   required
                   maxLength={100}
                   defaultValue={item?.handle}
-                  placeholder="账号 ID 或用户名"
+                  placeholder={editorPlatform === "douyin" ? "官方授权请填 OpenID" : "账号 ID 或用户名"}
                 />
+                {editorPlatform === "douyin" && <span className="hint mt-1 block">只做人工发布可填抖音号；绑定官方令牌请用同一应用的 OpenID。</span>}
               </label>
             </div>
             <div>

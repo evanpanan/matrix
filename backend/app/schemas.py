@@ -130,6 +130,21 @@ class UpcomingTask(BaseModel):
     scheduled_at: datetime | None
 
 
+class DecisionItem(BaseModel):
+    id: UUID
+    kind: Literal["reconcile", "review", "handoff"]
+    title: str
+    platform: Platform
+    timestamp: datetime
+
+
+class Decisions(BaseModel):
+    reconcile: int = Field(ge=0)
+    review: int = Field(ge=0)
+    handoff: int = Field(ge=0)
+    items: list[DecisionItem]
+
+
 class Overview(BaseModel):
     accounts_total: int
     llm_configs_total: int
@@ -138,3 +153,4 @@ class Overview(BaseModel):
     platform_counts: list[PlatformCount]
     recent_drafts: list[RecentDraft]
     upcoming_tasks: list[UpcomingTask]
+    decisions: Decisions

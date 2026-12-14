@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { LoadState, PageTitle, PlatformMark } from "@/components/common";
 import { Button } from "@/components/ui/button";
+import { DecisionInbox } from "@/components/decision-inbox";
 import { platformKeys, platforms, useResource, type Overview } from "@/lib/api";
 import { cn, formatTime } from "@/lib/utils";
 
@@ -120,6 +121,7 @@ export default function OverviewPage() {
               </section>
             ))}
           </div>
+          {data.decisions && <DecisionInbox decisions={data.decisions} />}
           <div className="grid gap-5 xl:grid-cols-[1.3fr_1fr]">
             <section className="panel min-w-0 p-5 sm:p-6">
               <div className="mb-5 flex items-center justify-between">
@@ -253,10 +255,10 @@ export default function OverviewPage() {
                       key={d.id}
                       className="flex items-center justify-between gap-3 py-3"
                     >
-                      <span className="flex items-center gap-2">
+                      <Link className="flex min-h-11 items-center gap-2 rounded-sm hover:text-emerald-800" href={"/schedule?task=" + d.id}>
                         <PlatformMark platform={d.platform} />
                         {platforms[d.platform]}
-                      </span>
+                      </Link>
                       <span className="hint">
                         {stateNames[d.status] ?? d.status} ·{" "}
                         {formatTime(d.scheduled_at)}

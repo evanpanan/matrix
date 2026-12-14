@@ -16,6 +16,9 @@ from app.accounts import active_account
 from app.config import Settings
 from app.dependencies import DB, Config, Owner
 from app.schemas import Input
+from app.oauth_tokens import Tokens, fingerprint, requested_scopes
+from app.oauth import _creds
+from app.oauth_refresh import seal_refresh
 
 router = APIRouter(prefix="/accounts", tags=["平台授权"])
 DASHBOARDS = {
@@ -27,7 +30,7 @@ DASHBOARDS = {
     "reddit": "https://www.reddit.com/submit",
     "youtube": "https://studio.youtube.com/",
 }
-OFFICIAL = frozenset({"x", "reddit", "youtube"})
+OFFICIAL = frozenset({"x", "reddit", "youtube", "douyin"})
 USER_AGENT = "OmniMediaMatrixStudio/2.0 (operator-managed OAuth)"
 
 
@@ -70,6 +73,9 @@ async def get_access_token(conn, owner: UUID, account_id: UUID, settings: Settin
 
 async def _verify(platform, handle, access_token, transport) -> tuple[str, str]:
     """Verify through a fixed HTTPS host; do not accept user-supplied verification URLs."""
+    if platform == "douyin":
+        from app.douyin import verify
+        return await verify(handle, access_token, transport)
     urls = {
         "x": "https://api.x.com/2/users/me",
         "reddit": "https://oauth.reddit.com/api/v1/me",
@@ -111,13 +117,29 @@ async def _connection(conn, owner, account_id):
     row = await (await conn.execute(
         """SELECT a.platform, CASE WHEN a.auth_status='connected' AND a.auth_expires_at<=now()
                         THEN 'expired' ELSE a.auth_status END AS auth_status,
-                  a.auth_expires_at AS expires_at, s.verified_identity AS identity, s.subreddit
+                  a.auth_expires_at AS expires_at, s.verified_identity AS identity, s.subreddit,
+                  s.refresh_expires_at,s.refresh_client_fingerprint,s.scopes AS renewal_scopes,
+                  COALESCE(s.refresh_started_at>now()-interval '90 seconds',false) AS refresh_pending,
+                  a.auth_status='connected' AND s.refresh_token_ciphertext IS NOT NULL
+                    AND (s.refresh_expires_at IS NULL OR s.refresh_expires_at>now())
+                    AND (s.refresh_lease IS NULL OR s.refresh_started_at>now()-interval '90 seconds')
+                    AS refresh_enabled
            FROM social_accounts a LEFT JOIN social_authorizations s
              ON (s.user_id,s.social_account_id)=(a.user_id,a.id) AND s.revoked_at IS NULL
            WHERE a.user_id=%s AND a.id=%s AND a.archived_at IS NULL""", (owner, account_id)
     )).fetchone()
     if not row:
         raise HTTPException(404, "账号不存在或已归档。")
+    signature = row.pop("refresh_client_fingerprint")
+    scopes = row.pop("renewal_scopes")
+    if row["refresh_enabled"]:
+        try:
+            row["refresh_enabled"] = (
+                signature == fingerprint(_creds(row["platform"])[0])
+                and sorted(scopes) == sorted(requested_scopes(row["platform"], True))
+            )
+        except HTTPException:
+            row["refresh_enabled"] = False
     return {**row, "official_supported": row["platform"] in OFFICIAL,
             "official_enabled": official_enabled(), "dashboard_url": DASHBOARDS[row["platform"]]}
 
@@ -145,6 +167,7 @@ async def _guard_target(conn, owner, account_id, *, disconnect=False):
 async def bind_access_token(pool, owner: UUID, account_id: UUID, settings: Settings, access_token: str, *,
                             expires_at: datetime | None = None, subreddit: str | None = None,
                             expected_account_updated_at: datetime | None = None,
+                            oauth_grant: Tokens | None = None,
                             transport: httpx.AsyncBaseTransport | None = None) -> dict:
     if not isinstance(access_token, str) or not re.fullmatch(r"[!-~]{1,8192}", access_token):
         raise HTTPException(422, "访问令牌格式无效。")
@@ -156,6 +179,8 @@ async def bind_access_token(pool, owner: UUID, account_id: UUID, settings: Setti
     if account["updated_at"] != expected:
         raise HTTPException(409, "账号已变化，请重新授权。")
     platform = account["platform"]
+    if platform == "douyin" and expires_at is None:
+        raise HTTPException(422, "请填写抖音授权令牌的实际过期时间。")
     if platform not in OFFICIAL:
         raise HTTPException(422, "该平台请通过官方创作中心手动交接。")
     if platform == "reddit":
@@ -180,17 +205,28 @@ async def bind_access_token(pool, owner: UUID, account_id: UUID, settings: Setti
         binding = _binding(owner, account_id, {**account, "platform_account_id": uid}, ref, subreddit)
         vault = Fernet(settings.llm_encryption_key.get_secret_value())
         cipher = vault.encrypt(json.dumps([binding, access_token]).encode()).decode()
+        refresh_cipher = signature = refresh_expiry = None
+        scopes = list(oauth_grant.scopes) if oauth_grant else []
+        if oauth_grant and oauth_grant.refresh:
+            signature = oauth_grant.client_fingerprint
+            refresh_expiry = oauth_grant.refresh_expires_at
+            refresh_cipher = seal_refresh(vault, binding, oauth_grant.refresh, signature, scopes)
         await conn.execute(
             """INSERT INTO social_authorizations
                   (user_id,social_account_id,method,secret_ref,expires_at,last_verified_at,
-                   access_token_ciphertext,verified_identity,subreddit)
-               VALUES (%s,%s,'oauth',%s,%s,now(),%s,%s,%s)
+                   access_token_ciphertext,verified_identity,subreddit,scopes,
+                   refresh_token_ciphertext,refresh_expires_at,refresh_client_fingerprint)
+               VALUES (%s,%s,'oauth',%s,%s,now(),%s,%s,%s,%s,%s,%s,%s)
                ON CONFLICT (user_id,social_account_id) DO UPDATE SET
                  method='oauth',secret_ref=excluded.secret_ref,expires_at=excluded.expires_at,
-                 last_verified_at=now(),revoked_at=NULL,updated_at=now(),scopes='{}',
+                 last_verified_at=now(),revoked_at=NULL,updated_at=now(),scopes=excluded.scopes,
+                 refresh_token_ciphertext=excluded.refresh_token_ciphertext,
+                 refresh_expires_at=excluded.refresh_expires_at,
+                 refresh_client_fingerprint=excluded.refresh_client_fingerprint,
+                 refresh_lease=NULL,refresh_started_at=NULL,
                  access_token_ciphertext=excluded.access_token_ciphertext,
                  verified_identity=excluded.verified_identity,subreddit=excluded.subreddit""",
-            (owner, account_id, ref, expires_at, cipher, label, subreddit)
+            (owner, account_id, ref, expires_at, cipher, label, subreddit, scopes, refresh_cipher, refresh_expiry, signature)
         )
         await conn.execute(
             """UPDATE social_accounts SET auth_status='connected',platform_account_id=%s,

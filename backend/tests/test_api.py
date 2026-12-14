@@ -53,6 +53,8 @@ class APIIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def remove_fixtures(self):
         async with self.pool.connection() as conn:
+            for table in ("publish_tasks", "draft_approvals", "content_drafts", "viral_topics", "social_accounts"):
+                await conn.execute(f"DELETE FROM {table} WHERE user_id IN (%s,%s)", (self.uid, self.other))
             await conn.execute("DELETE FROM users WHERE id IN (%s,%s)", (self.uid, self.other))
 
     async def test_auth_boundary(self):
@@ -83,6 +85,49 @@ class APIIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.api.get(path)).status_code, 404)
         self.assertEqual(len((await self.api.get("accounts")).json()), 6)
         self.assertEqual((await self.api.post("accounts", json={**PROFILE, "platform": "reddit"})).status_code, 201)
+
+    async def test_decisions_only_show_actionable_versioned_work(self):
+        async def check(**totals):
+            response = await self.api.get("overview")
+            self.assertEqual(response.status_code, 200, response.text)
+            decisions = response.json()["decisions"]
+            for kind in ("review", "reconcile", "handoff"):
+                self.assertEqual(decisions[kind], totals.get(kind, 0))
+            return decisions["items"]
+
+        self.assertEqual(await check(), [])
+        account = (await self.api.post("accounts", json=PROFILE)).json()["id"]
+        topic_result = await self.api.post("topics", json={
+            "title": "审核测试", "source_url": "https://example.org/inbox", "source_platform": "web",
+        })
+        self.assertIn(topic_result.status_code, (200, 201), topic_result.text)
+        topic_body = topic_result.json()
+        topic = topic_body["topics"][0] if "topics" in topic_body else topic_body
+        queued = await self.api.post(f"topics/{topic['id']}/queue", json={"account_ids": [account], "media_type": "text"})
+        self.assertIn(queued.status_code, (200, 201), queued.text)
+        draft = queued.json()["drafts"][0]["id"]
+        self.assertEqual(await check(), [])
+
+        generated = await self.api.post(f"drafts/{draft}/generate", json={"expected_revision": 0, "mode": "template"})
+        self.assertEqual(generated.status_code, 200, generated.text)
+        revision = generated.json()["current_revision"]
+        self.assertEqual([(i["id"],i["kind"]) for i in await check(review=1)], [(draft, "review")])
+
+        approval = await self.api.post(f"drafts/{draft}/approve", json={"expected_revision": revision})
+        self.assertEqual(approval.status_code, 200, approval.text)
+        self.assertEqual(await check(), [])
+        task_res = await self.api.post("schedule", json={
+            "draft_id": draft, "revision": revision, "method": "manual_handoff", "idempotency_key": "dispatch-inbox",
+        })
+        self.assertEqual(task_res.status_code, 201, task_res.text)
+        task = task_res.json()["id"]
+        self.assertEqual([(i["id"],i["kind"]) for i in await check(handoff=1)], [(task, "handoff")])
+        async with self.pool.connection() as conn:
+            await conn.execute("UPDATE publish_tasks SET scheduled_at=now()+interval '1 day' WHERE id=%s", (task,))
+        self.assertEqual(await check(), [])
+        async with self.pool.connection() as conn:
+            await conn.execute("UPDATE publish_tasks SET status='needs_reconciliation' WHERE id=%s", (task,))
+        self.assertEqual([(i["id"],i["kind"]) for i in await check(reconcile=1)], [(task, "reconcile")])
 
     async def test_scope_ignores_headers_and_body(self):
         res = await self.api.post("accounts", json={**PROFILE, "user_id": str(self.other)})

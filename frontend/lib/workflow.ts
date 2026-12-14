@@ -67,6 +67,9 @@ export type Connection = {
   expires_at: string | null;
   identity: string | null;
   subreddit: string | null;
+  refresh_enabled?: boolean;
+  refresh_pending?: boolean;
+  refresh_expires_at?: string | null;
 };
 export const statusNames: Record<string, string> = {
   succeeded: "已发布",

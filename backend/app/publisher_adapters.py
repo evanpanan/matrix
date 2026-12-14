@@ -21,6 +21,7 @@ class Outcome:
     code: str | None = None
     post_id: str | None = None
     url: str | None = None
+    provider_request_id: str | None = None
 
 
 def permalink(platform: str, url: str) -> str:
@@ -72,6 +73,9 @@ def permalink(platform: str, url: str) -> str:
 
 def validate_payload(row: dict):
     p, media, body, title = row["platform"], row["media_type"], row["body"], row["title"]
+    if p == "douyin":
+        from app.douyin import validate
+        return validate(row)
     if p == "youtube":
         if media != "video" or not row["object_key"] or not row["sha256"]:
             raise ValueError("YouTube 需要已审核的 MP4 文件。")
@@ -128,6 +132,9 @@ def _decode(platform, result):
 async def publish(row, token: str, *, transport=None) -> Outcome:
     """Do not follow redirects, retry POST or send a credential to an operator URL."""
     platform = row["platform"]
+    if platform == "douyin":
+        from app.douyin import submit
+        return await submit(row, token, transport=transport)
     headers = {"Authorization": f"Bearer {token}", "User-Agent": USER_AGENT}
     if platform == "x":
         url = "https://api.x.com/2/tweets"

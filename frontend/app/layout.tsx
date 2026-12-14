@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import type { Metadata } from "next";
 import "./globals.css";
 import { Shell } from "@/components/shell";
@@ -7,15 +8,16 @@ export const metadata: Metadata = {
   icons: { icon: "/mark.svg" },
   robots: { index: false, follow: false },
 };
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  await connection();
   return (
     <html lang="zh-CN">
       <body>
-        <Shell>{children}</Shell>
+        <Shell privateMode={!!process.env.OPERATOR_ORIGIN}>{children}</Shell>
       </body>
     </html>
   );

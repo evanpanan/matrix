@@ -2,7 +2,8 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { Logout } from "@/components/operator-logout";
 import {
   BrainCircuit,
   CalendarDays,
@@ -36,7 +37,7 @@ const workflow = [
   { href: "/schedule", text: "发布日历", Icon: CalendarDays },
   { href: "/analytics", text: "数据复盘", Icon: ChartNoAxesCombined },
 ];
-function Navigation({ onClose }: { onClose?: () => void }) {
+function Navigation({ onClose, privateMode }: { onClose?: () => void; privateMode: boolean }) {
   const pathname = usePathname();
   return (
     <>
@@ -111,16 +112,26 @@ function Navigation({ onClose }: { onClose?: () => void }) {
           <BrainCircuit size={20} />
         </span>
         <div>
-          <div className="text-[13px] font-medium">本地工作区</div>
+          <div className="text-[13px] font-medium">{privateMode ? "私人工作区" : "本地工作区"}</div>
           <p className="hint">单用户模式</p>
         </div>
+        {privateMode && <Logout />}
       </div>
     </>
   );
 }
-export function Shell({ children }: { children: React.ReactNode }) {
+export function Shell({ children, privateMode }: { children: React.ReactNode; privateMode: boolean }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!privateMode) return;
+    const recheck = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener("pageshow", recheck);
+    return () => window.removeEventListener("pageshow", recheck);
+  }, [privateMode]);
+  if (pathname === "/login") return <>{children}</>;
   return (
     <>
       <a
@@ -130,7 +141,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         跳到主要内容
       </a>
       <aside className="fixed inset-y-0 left-0 hidden w-[224px] flex-col border-r bg-white px-4 py-6 lg:flex xl:w-[238px] xl:px-5">
-        <Navigation />
+        <Navigation privateMode={privateMode} />
       </aside>
       <div className="lg:pl-[224px] xl:pl-[238px]">
         <header className="flex h-16 items-center gap-2 border-b bg-white px-4 sm:px-8 xl:px-10">
@@ -150,7 +161,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <DialogDescription className="sr-only">
                 打开工作台、账号矩阵与模型配置页面。
               </DialogDescription>
-              <Navigation onClose={() => setOpen(false)} />
+              <Navigation privateMode={privateMode} onClose={() => setOpen(false)} />
             </DialogContent>
           </Dialog>
           <Link

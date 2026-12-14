@@ -1,0 +1,14 @@
+# Optional overlay; use together with docker-compose.yml. Requires Docker Compose >= 2.24.4.
+# Only a TLS reverse proxy running on this host may connect to 127.0.0.1:3000.
+services:
+  backend:
+    ports: !reset []
+    environment:
+      OPERATOR_ORIGIN: ${OPERATOR_ORIGIN:?run scripts/init_operator.py}
+  frontend:
+    environment:
+      OPERATOR_ORIGIN: ${OPERATOR_ORIGIN:?run scripts/init_operator.py}
+      OPERATOR_SECRET_SHA256: ${OPERATOR_SECRET_SHA256:?run scripts/init_operator.py}
+      OPERATOR_SIGNING_KEY: ${OPERATOR_SIGNING_KEY:?run scripts/init_operator.py}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777

@@ -50,6 +50,7 @@ type Topic = {
   shares?: number;
   viral_score?: number;
   matched_keywords: string[];
+  matched_benchmarks?: string[];
   queued_account_ids: string[];
 };
 type Source = {
@@ -293,6 +294,11 @@ export default function Radar() {
                         {k}
                       </span>
                     ))}
+                    {!!t.matched_benchmarks?.length && (
+                      <span className="rounded bg-emerald-50 px-2 py-1 text-xs text-emerald-900 [overflow-wrap:anywhere]">
+                        对标作者 · {t.matched_benchmarks.join("、")}
+                      </span>
+                    )}
                     {t.queued_account_ids.length > 0 && (
                       <NextLink href="/studio">
                         已关联 {t.queued_account_ids.length} 个账号
@@ -315,7 +321,7 @@ export default function Radar() {
       </section>
       <p className="hint">
         指数为已知互动量 ÷ 浏览量 × 100，最高
-        100；数据不足时显示「—」。仅显示当前查询前 100 项。
+        100；数据不足时显示「—」。对标作者按同平台来源标注匹配，不代表身份已验证。仅显示当前查询前 100 项。
       </p>
       {panel === "add" && (
         <Drawer

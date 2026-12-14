@@ -168,6 +168,23 @@ class RadarIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated.json(),[])
         self.assertEqual(len((await self.api.get("topics",params={"min_score":0})).json()),1)
 
+    async def test_benchmark_match_is_exact_platform_scoped_and_dynamic(self):
+        acc = (await self.api.post("accounts", json={**ACCOUNT, "benchmark_accounts": ["@FocusLab"]})).json()
+        for idx, (platform, author) in enumerate([("x", "focuslab"), ("reddit", "@FocusLab"), ("x", "FocusLab News")]):
+            r = await self.api.post("topics", json={
+                "title": f"来源 {idx}", "source_url": f"https://news.example.org/benchmark/{idx}",
+                "source_platform": platform, "source_author": author,
+            })
+            self.assertEqual(r.status_code, 200, r.text)
+        params = {"account_id": acc["id"]}
+        scoped = (await self.api.get("topics", params=params)).json()
+        self.assertEqual([row["title"] for row in scoped], ["来源 0"])
+        self.assertEqual(scoped[0]["matched_benchmarks"], ["@FocusLab"])
+        self.assertEqual(scoped[0]["matched_keywords"], [])
+        p = await self.api.patch(f"accounts/{acc['id']}", json={"benchmark_accounts": []})
+        self.assertEqual(p.status_code, 200, p.text)
+        self.assertEqual((await self.api.get("topics", params=params)).json(), [])
+
     async def test_atomic_owner_scoped_selection_and_concurrent_dedup(self):
         aid = (await self.api.post("accounts",json=ACCOUNT)).json()["id"]
         bid = (await self.api.post("accounts",json={**ACCOUNT,"handle":"two"})).json()["id"]
