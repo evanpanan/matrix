@@ -230,3 +230,25 @@ class DiscoveryTests(TestCase):
             social_counts("点赞：123 评论：4"), {"点赞": "123", "评论": "4"}
         )
         self.assertEqual(social_counts("热门"), {})
+
+    def test_youtube(self):
+        from app.discovery import youtube_rows
+        import json
+
+        def result(vid, age, count):
+            return '"videoRenderer":' + json.dumps(
+                {
+                    "videoId": vid,
+                    "title": {"runs": [{"text": "测试"}]},
+                    "publishedTimeText": {"simpleText": age},
+                    "viewCountText": {"simpleText": count},
+                }
+            )
+
+        html = (
+            result("11111111111", "3d ago", "201 views")
+            + result("22222222222", "1 year ago", "2,000 views")
+            + result("33333333333", "1 day ago", "1,001 views")
+        )
+        items = youtube_rows(html)
+        self.assertEqual([x["metrics"]["播放"] for x in items], [1001, 201])

@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { api, cn, Account } from "@/lib/utils";
 const names: Record<string, string> = {
+  youtube: "YouTube",
   douyin: "抖音",
   x: "X",
   xiaohongshu: "小红书",
@@ -169,6 +170,7 @@ function Chart({ board: b }: { board: Board }) {
 function preview(query: string, p: string, boards: Board[]): Result {
   const encoded = encodeURIComponent(query);
   const links: Record<string, string> = {
+    youtube: "https://www.youtube.com/results?search_query=" + encoded,
     douyin: "https://www.douyin.com/search/" + encoded + "?type=video",
     x: "https://x.com/search?q=" + encoded + "&src=typed_query&f=top",
     xiaohongshu: "https://www.xiaohongshu.com/search_result?keyword=" + encoded,
@@ -293,7 +295,11 @@ export default function Discover({
         if (signal.aborted) return;
 
         if (e.sources)
-          current = { ...current, sources: e.sources, warnings: e.errors };
+          current = {
+            ...current,
+            sources: [...(current.sources || []), ...e.sources],
+            warnings: [...(current.warnings || []), ...(e.errors || [])],
+          };
         if (e.result) current = { ...current, ...e.result, terms: [query] };
 
         update(current);
@@ -333,7 +339,7 @@ export default function Discover({
   function submit(e: FormEvent) {
     e.preventDefault();
     const q = text.trim();
-    search(q, !!q && model !== "");
+    search(q, !!q && model !== "" && platform !== "youtube");
   }
   const posts = [...(result?.sources || [])];
   for (const b of result?.boards || [])
@@ -402,7 +408,13 @@ export default function Discover({
             ) : (
               <Sparkles size={16} />
             )}
-            {text.trim() ? (model !== "" ? "AI 搜热点" : "筛热榜") : "看热榜"}
+            {text.trim()
+              ? platform === "youtube"
+                ? "搜视频"
+                : model !== ""
+                  ? "AI 搜热点"
+                  : "筛热榜"
+              : "看热榜"}
           </Button>
         </form>
         <div className="row text-xs flex-wrap gap-3">
@@ -472,7 +484,11 @@ export default function Discover({
                 <Button key={k} asChild variant="outline" className="text-xs">
                   <a href={url} target="_blank" rel="noreferrer">
                     去{names[k]}搜
-                    {k === "x" ? "帖子" : k === "douyin" ? "视频" : "笔记"}
+                    {k === "x"
+                      ? "帖子"
+                      : ["douyin", "youtube"].includes(k)
+                        ? "视频"
+                        : "笔记"}
                     <ArrowUpRight size={14} />
                   </a>
                 </Button>

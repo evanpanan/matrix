@@ -216,6 +216,7 @@ export function Creator({
   onSaved?: () => void;
   ready: boolean;
 }) {
+  const [output, format] = useState<Kind | "">("");
   const [kind, filter] = useState<Kind | null>(null),
     [aid, choose] = useState(""),
     [busy, lock] = useState(""),
@@ -247,7 +248,7 @@ export function Creator({
         title: ref.title,
         excerpt: ref.excerpt || "",
         url: ref.url,
-        media: ref.media,
+        media: output || ref.media,
         account_id: aid || null,
       });
       const d = { ...r, ref, account: aid };
@@ -368,9 +369,24 @@ export function Creator({
         )}
       </div>
       {posts.length > 0 && (
+        <label className="flex gap-3 items-center text-sm">
+          成稿形式
+          <select
+            className="max-w-52"
+            value={output}
+            onChange={(e) => format(e.target.value as Kind | "")}
+          >
+            <option value="">跟随原作</option>
+            <option value="视频">竖屏字幕视频</option>
+            <option value="图文">图文卡片</option>
+            <option value="文字">文字文章</option>
+          </select>
+        </label>
+      )}
+      {posts.length > 0 && (
         <p className="text-xs">
-          近 30 天公开检索 ·
-          类型按链接和摘要判断。互动数据来自摘要，未提供时不判断爆款。点击制作会调用文案模型。
+          近 30 天公开检索 · 类型按链接和摘要判断。YouTube
+          按返回作品播放量排序，其他平台显示摘要中的互动数据。点击制作会调用文案模型。
         </p>
       )}
       <div className="grid lg:grid-cols-2 gap-4">
@@ -385,11 +401,13 @@ export function Creator({
                 <span className="flex items-center gap-2 text-emerald-700">
                   <Icon size={16} />
                   {r.media} ·{" "}
-                  {r.platform === "x"
-                    ? "X"
-                    : r.platform === "douyin"
-                      ? "抖音"
-                      : "小红书"}
+                  {r.platform === "youtube"
+                    ? "YouTube"
+                    : r.platform === "x"
+                      ? "X"
+                      : r.platform === "douyin"
+                        ? "抖音"
+                        : "小红书"}
                 </span>
                 {r.date || "时间未知"}
               </div>
@@ -407,7 +425,7 @@ export function Creator({
               <div className="row flex-wrap gap-2 mt-auto">
                 <span className="text-xs text-slate-500">
                   {Object.entries(r.metrics || {})
-                    .map(([k, v]) => k + " " + v)
+                    .map(([k, v]) => k + " " + v.toLocaleString())
                     .join(" · ") || "热度未核实"}
                 </span>
                 <Button disabled={!!busy} onClick={() => make(r)}>

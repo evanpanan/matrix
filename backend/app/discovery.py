@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 router = APIRouter(prefix="/studio")
-Platform = Literal["douyin", "x", "xiaohongshu"]
+Platform = Literal["douyin", "x", "xiaohongshu", "youtube"]
 
 
 class Search(BaseModel):
@@ -62,6 +62,7 @@ PATHS = {
 def search_link(p, q):
     v = quote(q, safe="")
     return {
+        "youtube": "https://www.youtube.com/results?search_query=" + v,
         "douyin": "https://www.douyin.com/search/" + v + "?type=video",
         "x": "https://x.com/search?q=" + v + "&src=typed_query&f=top",
         "xiaohongshu": "https://www.xiaohongshu.com/search_result?keyword=" + v,
@@ -75,6 +76,7 @@ def valid_link(p, url):
             u.scheme == "https"
             and u.hostname
             in {
+                "youtube": {"www.youtube.com"},
                 "douyin": {
                     "douyin.com",
                     "www.douyin.com",
@@ -424,6 +426,8 @@ def brainstorm(query, platforms, boards):
 @router.post("/discover")
 async def discover(request: Search):
     terms = keywords(request.query) or ([request.query] if request.query else [])
+    if request.ai and request.platform == "youtube":
+        raise HTTPException(422, "请使用实时搜索")
     if request.ai and not terms:
         raise HTTPException(422, "请输入关键词或账号定位")
     platforms = [request.platform] if request.platform else list(SITES)
@@ -469,15 +473,81 @@ def line(**data):
     return json.dumps(jsonable_encoder(data), ensure_ascii=False) + "\n"
 
 
+def youtube_rows(html):
+    decoder = json.JSONDecoder()
+    videos = {}
+    for match in re.finditer('"videoRenderer":', html):
+        try:
+            video = decoder.raw_decode(html, match.end())[0]
+            vid = video["videoId"]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) or vid in videos:
+                continue
+            title = "".join(r["text"] for r in video["title"]["runs"]).strip()
+            views = video["viewCountText"]["simpleText"]
+            age = video["publishedTimeText"]["simpleText"]
+            count = re.fullmatch(r"([0-9,]+) views?", views)
+            time_match = re.search(
+                r"(\d+)\s*(second|sec|s|minute|min|m|hour|hr|h|day|d|week|wk|w)s? ago",
+                age,
+            )
+            if not title or not count or not time_match:
+                continue
+            unit = time_match[2][0]
+            amount = int(time_match[1])
+            if (
+                amount * {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}[unit]
+                > 30 * 86400
+            ):
+                continue
+            desc = "".join(
+                r["text"]
+                for part in video.get("detailedMetadataSnippets", [])
+                for r in part.get("snippetText", {}).get("runs", [])
+            )
+            videos[vid] = {
+                "platform": "youtube",
+                "url": "https://www.youtube.com/watch?v=" + vid,
+                "title": title[:220],
+                "excerpt": desc[:1000],
+                "media": "视频",
+                "date": str(amount)
+                + {"s": " 秒", "m": " 分钟", "h": " 小时", "d": " 天", "w": " 周"}[unit]
+                + "前",
+                "metrics": {"播放": int(count[1].replace(",", ""))},
+            }
+        except (KeyError, ValueError, TypeError, AttributeError):
+            continue
+    return sorted(videos.values(), key=lambda x: x["metrics"]["播放"], reverse=True)[
+        :12
+    ]
+
+
+async def youtube(query):
+    async with httpx.AsyncClient(timeout=7) as client:
+        response = await client.get(
+            "https://www.youtube.com/results",
+            params={"search_query": query, "hl": "en"},
+        )
+        response.raise_for_status()
+        return youtube_rows(response.text)
+
+
 async def events(request):
     platforms = [request.platform] if request.platform else list(SITES)
     charts = asyncio.create_task(discover(request.model_copy(update={"ai": False})))
     web = (
         asyncio.create_task(asyncio.to_thread(lookup, request.query, platforms))
-        if request.ai
+        if request.ai and request.platform != "youtube"
+        else None
+    )
+    videos = (
+        asyncio.create_task(youtube(" ".join(keywords(request.query)) or request.query))
+        if request.platform in (None, "youtube")
         else None
     )
     pending = {charts}
+    if videos:
+        pending.add(videos)
     if web:
         pending.add(web)
     try:
@@ -488,7 +558,15 @@ async def events(request):
             )
             if charts in done:
                 yield line(result=charts.result())
+            if videos in done:
+                if videos.exception():
+                    yield line(sources=[], errors=["YouTube 暂不可用"])
+                else:
+                    yield line(sources=videos.result(), errors=[])
             if web in done:
+                if web.exception():
+                    yield line(sources=[], errors=["联网搜索不可用，请检查模型配置"])
+                    continue
                 service, refs, errors, _ = web.result()
                 if service.config.base_url.rstrip("/") not in (
                     "https://api.moonshot.cn/v1",
