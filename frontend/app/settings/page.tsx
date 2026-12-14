@@ -263,13 +263,17 @@ export default function Settings() {
 }
 
 function RadarSettings() {
-  const [key, edit] = useState(""),
+  const [managed, manage] = useState(false),
+    [key, edit] = useState(""),
     [enabled, mark] = useState<boolean>(),
     [msg, notify] = useState(""),
     [busy, lock] = useState(false);
   useEffect(() => {
     api("studio/provider")
-      .then((v) => mark(v.configured))
+      .then((v) => {
+        mark(v.configured);
+        manage(v.managed);
+      })
       .catch((e) => notify(e.message));
   }, []);
   async function save(value: string) {
@@ -305,30 +309,59 @@ function RadarSettings() {
         </a>{" "}
         密钥。仅在确认付费搜索后发送搜索词，每个平台请求一页，按服务商价格计费。
       </p>
-      <label>
-        okdata API Key
-        <input
-          type="password"
-          autoComplete="off"
-          value={key}
-          onChange={(e) => edit(e.target.value)}
-          placeholder={enabled ? "已保存，填写可替换" : "粘贴密钥"}
-        />
-      </label>
-      <div className="flex gap-2 flex-wrap">
-        <Button disabled={busy || !key.trim()} onClick={() => save(key.trim())}>
-          保存搜索密钥
+      {managed ? (
+        <p className="text-emerald-700">密钥由生产后端管理</p>
+      ) : (
+        <>
+          <label>
+            okdata API Key
+            <input
+              type="password"
+              autoComplete="off"
+              value={key}
+              onChange={(e) => edit(e.target.value)}
+              placeholder={enabled ? "已保存，填写可替换" : "粘贴密钥"}
+            />
+          </label>
+          <div className="flex gap-2 flex-wrap">
+            <Button
+              disabled={busy || !key.trim()}
+              onClick={() => save(key.trim())}
+            >
+              保存搜索密钥
+            </Button>
+            {enabled && (
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => confirm("移除作品搜索密钥？") && save("")}
+              >
+                移除
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+      {enabled && (
+        <Button
+          variant="outline"
+          disabled={busy}
+          onClick={async () => {
+            lock(true);
+            notify("");
+            try {
+              const r = await api("studio/balance");
+              notify("连接正常 · 余额 $" + r.balance + " USD");
+            } catch (e) {
+              notify((e as Error).message);
+            } finally {
+              lock(false);
+            }
+          }}
+        >
+          免费验证连接与余额
         </Button>
-        {enabled && (
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => confirm("移除作品搜索密钥？") && save("")}
-          >
-            移除
-          </Button>
-        )}
-      </div>
+      )}
       {msg && <p role="status">{msg}</p>}
     </section>
   );

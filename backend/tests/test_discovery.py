@@ -120,3 +120,65 @@ class DiscoveryTests(TestCase):
             b = asyncio.run(get())
             self.assertEqual(b["source"], "okdata")
             self.assertEqual(b["items"][0]["metrics"], {})
+
+    def test_potential(self):
+        from datetime import datetime, timezone
+        from app.discovery import potential
+
+        now = datetime(2026, 12, 14, tzinfo=timezone.utc)
+        post = dict(
+            author={"followers": 1000},
+            metrics={"likes": 150, "comments": 50, "views": 90000},
+            published_at="2026-12-12T00:00:00Z",
+        )
+        self.assertEqual(potential(post, now), {"potential": 100, "low_fan": True})
+        for changes in [
+            dict(author={}),
+            dict(metrics={"views": 99999}),
+            dict(published_at=None),
+            dict(published_at="2027-01-01T00:00:00Z"),
+        ]:
+            self.assertEqual(potential(post | changes, now), {})
+        self.assertFalse(
+            potential(
+                post | dict(author={"followers": 10001}, metrics={"likes": 99999}), now
+            )["low_fan"]
+        )
+        self.assertFalse(
+            potential(post | dict(author={"followers": 0}, metrics={"likes": 99}), now)[
+                "low_fan"
+            ]
+        )
+
+    def test_managed_provider(self):
+        from app.discovery import provider, configure, ProviderKey, balance
+        from fastapi import HTTPException
+
+        with patch.dict(os.environ, OKDATA_API_KEY="test-only"):
+            self.assertEqual(provider(), {"configured": True, "managed": True})
+            with self.assertRaises(HTTPException):
+                configure(ProviderKey(key=""))
+            with patch(
+                "app.discovery.okdata",
+                return_value={"data": {"balance": "1.23", "key": "private"}},
+            ):
+                self.assertEqual(asyncio.run(balance()), {"balance": "1.23"})
+
+    def test_request_headers(self):
+        from app.discovery import okdata
+
+        ids = set()
+
+        def reply(r):
+            self.assertEqual(r.url.host, "api.okdata.online")
+            self.assertEqual(r.headers["Authorization"], "Bearer test-only")
+            ids.add(r.headers["Idempotency-Key"])
+            return httpx.Response(200, json={})
+
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as c:
+                for _ in range(2):
+                    await okdata(c, "account", "test-only")
+
+        asyncio.run(run())
+        self.assertEqual(len(ids), 2)

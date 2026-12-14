@@ -18,7 +18,15 @@ const names: Record<string, string> = {
   x: "X",
   xiaohongshu: "小红书",
 };
+const prices: Record<string, string> = {
+  douyin: "0.022",
+  x: "0.006",
+  xiaohongshu: "0.045",
+  "": "0.073",
+};
 type Story = {
+  potential?: number;
+  low_fan?: boolean;
   title: string;
   url: string;
   rank: number;
@@ -34,6 +42,7 @@ type Board = {
   link?: string;
   at: string;
   retrieved: boolean;
+  cost?: string;
   items: Story[];
 };
 type Result = {
@@ -50,7 +59,7 @@ const stamp = (s: string) =>
     minute: "2-digit",
     timeZone: "Asia/Shanghai",
   });
-function Chart({ board: b }: { board: Board }) {
+function Chart({ board: b, low }: { board: Board; low: boolean }) {
   const [all, expand] = useState(false),
     [copied, copy] = useState("");
   const old = Date.now() - Date.parse(b.at) > 86400000;
@@ -85,7 +94,10 @@ function Chart({ board: b }: { board: Board }) {
               <ArrowUpRight className="inline" size={13} />
             </a>
           ) : (
-            <span>{b.source}</span>
+            <span>
+              {b.source}
+              {b.cost != null && " · $" + b.cost}
+            </span>
           )}
           <span className={old ? "text-amber-700" : ""}>
             {old ? "历史榜单 · " : b.retrieved ? "抓取于 " : "榜单时间 "}
@@ -93,7 +105,11 @@ function Chart({ board: b }: { board: Board }) {
           </span>
         </div>
       </div>
-      {!b.items.length && <p className="text-center py-6">没有匹配结果</p>}
+      {!b.items.length && (
+        <p className="text-center py-6">
+          {low ? "本页没有符合条件的作品" : "没有匹配结果"}
+        </p>
+      )}
       {b.items.slice(0, all ? undefined : 6).map((s) => (
         <article
           key={s.rank + s.url}
@@ -105,7 +121,7 @@ function Chart({ board: b }: { board: Board }) {
               s.rank <= 3 ? "text-emerald-600" : "text-slate-400",
             )}
           >
-            {String(s.rank).padStart(2, "0")}
+            {String(low ? b.items.indexOf(s) + 1 : s.rank).padStart(2, "0")}
           </span>
           <div className="min-w-0 flex-1">
             <a
@@ -119,6 +135,14 @@ function Chart({ board: b }: { board: Board }) {
             </a>
             <div className="flex flex-wrap gap-x-3 gap-y-1 items-center text-xs text-slate-500 mt-1.5">
               <span className="text-emerald-700">{s.kind}</span>
+              {s.low_fan && (
+                <strong className="rounded bg-emerald-50 text-emerald-700 px-2 py-1">
+                  低粉爆款
+                </strong>
+              )}
+              {s.potential != null && (
+                <span>潜力分 {s.potential.toLocaleString("zh-CN")}</span>
+              )}
               {s.author && <span>{s.author}</span>}
               {s.published_at && <span>{stamp(s.published_at)}</span>}
               {Object.entries(s.metrics).map(([k, v]) => (
@@ -162,7 +186,8 @@ function Chart({ board: b }: { board: Board }) {
   );
 }
 export default function Discover({ auto = false }: { auto?: boolean }) {
-  const [text, setText] = useState(""),
+  const [low, filterLow] = useState(false),
+    [text, setText] = useState(""),
     [busy, setBusy] = useState(false),
     [result, setResult] = useState<Result | null>(null),
     [error, setError] = useState(""),
@@ -176,6 +201,7 @@ export default function Discover({ auto = false }: { auto?: boolean }) {
     setResult(null);
     setError("");
     mode(paid);
+    filterLow(false);
     try {
       const r = await api("studio/discover", "POST", {
         query,
@@ -202,8 +228,19 @@ export default function Discover({ auto = false }: { auto?: boolean }) {
     e.preventDefault();
     search(text.trim());
   }
-  const boards =
+  const original =
     result?.boards.filter((b) => !platform || b.platform === platform) || [];
+  const boards = low
+    ? original.map((b) => ({
+        ...b,
+        items: b.items
+          .filter((i) => i.low_fan)
+          .sort((a, b) => b.potential! - a.potential!),
+      }))
+    : original;
+  const missing = original
+    .flatMap((b) => b.items)
+    .filter((i) => i.potential == null).length;
   const count = boards.reduce((n, b) => n + b.items.length, 0);
   return (
     <div className="space-y-5">
@@ -265,13 +302,15 @@ export default function Discover({ auto = false }: { auto?: boolean }) {
                   confirm(
                     "通过 okdata 查询" +
                       (platform ? names[platform] : "三个平台") +
-                      "热门作品，按平台分别计费，继续吗？",
+                      "热门作品，每个平台一页，预计共 $" +
+                      prices[platform] +
+                      " USD。空结果或上游失败也可能计费，继续吗？",
                   )
                 )
                   search(text.trim(), true);
               }}
             >
-              搜热门作品 · 按次计费
+              搜热门作品 · ${prices[platform]}
             </Button>
           ) : (
             <Link
@@ -298,7 +337,8 @@ export default function Discover({ auto = false }: { auto?: boolean }) {
         <>
           {result.errors.length > 0 && (
             <p role="alert" className="text-amber-700 text-xs">
-              {result.errors.join(" · ")}，请稍后再试。
+              {result.errors.join(" · ")}，
+              {works ? "请求可能已计费，请先核对账单。" : "请稍后再试。"}
             </p>
           )}
           {result.terms.length > 0 && (
@@ -318,7 +358,32 @@ export default function Discover({ auto = false }: { auto?: boolean }) {
                   清除关键词
                 </button>
               </div>
-              {!count && boards.length > 0 && (
+              {works && (
+                <div className="space-y-2">
+                  <div className="flex gap-2 flex-wrap">
+                    {["平台原序", "低粉爆款 · 按潜力排序"].map((label, i) => (
+                      <Button
+                        key={label}
+                        aria-pressed={low === !!i}
+                        variant={low === !!i ? "default" : "outline"}
+                        onClick={() => filterLow(!!i)}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                  <details className="text-xs leading-6 text-slate-500">
+                    <summary className="cursor-pointer">
+                      筛选规则 · {missing} 条缺少评分数据
+                    </summary>
+                    粉丝不超过 1 万、已知互动至少 100 次、潜力分至少
+                    100。潜力分为点赞、评论、收藏、分享、转发的已知总数 × 1000 ÷
+                    粉丝数（最低按 100）÷ 发布天数（最低按
+                    1）。这是工作台估算值，缺粉丝、发布时间或全部互动数据时不评分。切换排序免费。
+                  </details>
+                </div>
+              )}
+              {!low && !count && boards.length > 0 && (
                 <p>
                   已获取的{works ? "作品列表" : "榜单"}
                   中没有匹配内容。可直接到平台查看搜索结果。
@@ -350,7 +415,7 @@ export default function Discover({ auto = false }: { auto?: boolean }) {
             {boards
               .filter((b) => b.items.length > 0 || works)
               .map((b) => (
-                <Chart key={b.label} board={b} />
+                <Chart key={b.label + String(low)} board={b} low={low} />
               ))}
           </div>
         </>

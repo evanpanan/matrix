@@ -1,6 +1,7 @@
 """Platform charts and optional authenticated social search."""
 
 import re
+from uuid import uuid4
 import os
 import asyncio
 import time
@@ -226,7 +227,32 @@ async def chart(client, key):
     return result
 
 
+def potential(post, now):
+    followers = (post.get("author") or {}).get("followers")
+    metrics = post.get("metrics") or {}
+    counts = [
+        metrics.get(k) for k in ("likes", "comments", "favorites", "shares", "reposts")
+    ]
+    observed = [v for v in counts if type(v) is int and v >= 0]
+    if type(followers) is not int or followers < 0 or not observed:
+        return {}
+    try:
+        published = datetime.fromisoformat(post["published_at"].replace("Z", "+00:00"))
+        age = (now - published).total_seconds() / 86400
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return {}
+    if age < 0:
+        return {}
+    interactions = sum(observed)
+    score = 1000 * interactions / max(100, followers) / max(1, age)
+    return {
+        "potential": round(score, 2),
+        "low_fan": followers <= 10000 and interactions >= 100 and score >= 100,
+    }
+
+
 def posts(p, data):
+    now = datetime.now(timezone.utc)
     out = []
     for rank, post in enumerate(data["data"]["items"], 1):
         url = post.get("url")
@@ -254,6 +280,10 @@ def posts(p, data):
                 )
             },
         )
+        followers = (post.get("author") or {}).get("followers")
+        if type(followers) is int and followers >= 0:
+            item["metrics"]["粉丝"] = followers
+        item.update(potential(post, now))
         item.update(
             author=(post.get("author") or {}).get("name"),
             published_at=post.get("published_at"),
@@ -262,21 +292,53 @@ def posts(p, data):
     return out
 
 
-async def lookup(client, p, query, key):
-    path, sort, label = SEARCH[p]
+async def okdata(client, endpoint, key, params=None):
     r = await client.get(
-        "https://api.okdata.online/v1/" + p + "/search/" + path,
-        headers={"Authorization": "Bearer " + key},
-        params={"query": query, "sort": sort},
+        "https://api.okdata.online/v1/" + endpoint,
+        headers={"Authorization": "Bearer " + key, "Idempotency-Key": str(uuid4())},
+        params=params,
+        follow_redirects=False,
         timeout=17,
     )
     r.raise_for_status()
-    data = r.json()
+    return r.json()
+
+
+@router.get("/balance")
+async def balance():
+    key = await asyncio.to_thread(secret)
+    if not key:
+        raise HTTPException(422, "请先配置 okdata")
+    try:
+        async with httpx.AsyncClient() as client:
+            body = await okdata(client, "account", key)
+        data = body.get("data", body)
+        value = data.get("balance", data.get("balance_usd"))
+        if isinstance(value, dict):
+            value = value.get("amount", value.get("available", value.get("usd")))
+        if re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", str(value)):
+            return {"balance": str(value)}
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            502, f"okdata 验证失败（HTTP {exc.response.status_code}）"
+        ) from None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        pass
+    raise HTTPException(502, "无法读取 okdata 余额")
+
+
+async def lookup(client, p, query, key):
+    path, sort, label = SEARCH[p]
+    data = await okdata(
+        client, p + "/search/" + path, key, {"query": query, "sort": sort}
+    )
+    meta = data.get("meta") or {}
     return dict(
         platform=p,
         label=label,
         source="okdata",
-        at=datetime.now(timezone.utc),
+        at=meta.get("fetched_at") or datetime.now(timezone.utc),
+        cost=(meta.get("billing") or {}).get("amount"),
         retrieved=True,
         items=posts(p, data),
     )
@@ -286,7 +348,13 @@ class ProviderKey(BaseModel):
     key: SecretStr
 
 
+def managed_key():
+    return os.getenv("OKDATA_API_KEY", "").strip()
+
+
 def secret():
+    if managed_key():
+        return managed_key()
     from .config import pool, cipher
     from .pipeline import owner
 
@@ -301,11 +369,13 @@ def secret():
 
 @router.get("/provider")
 def provider():
-    return {"configured": bool(secret())}
+    return {"configured": bool(secret()), "managed": bool(managed_key())}
 
 
 @router.put("/provider")
 def configure(v: ProviderKey):
+    if managed_key():
+        raise HTTPException(409, "密钥由服务器管理")
     from .config import pool, cipher
     from .pipeline import owner
 
