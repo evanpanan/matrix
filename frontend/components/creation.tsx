@@ -208,12 +208,14 @@ export function Creator({
   query,
   accounts,
   onSaved,
+  pictures = false,
   ready,
 }: {
   posts: Post[];
   query: string;
   accounts: Account[];
   onSaved?: () => void;
+  pictures?: boolean;
   ready: boolean;
 }) {
   const [output, format] = useState<Kind | "">("");
@@ -231,8 +233,13 @@ export function Creator({
     } catch {}
   }, []);
   const panel = useRef<HTMLDivElement>(null);
-  const list = posts.filter((p) => !kind || kind === p.media);
-  async function make(ref: Post) {
+  const adapt =
+    ready &&
+    kind === "图文" &&
+    !posts.some((p) => p.media === "图文") &&
+    posts.length > 0;
+  const list = posts.filter((p) => adapt || !kind || kind === p.media);
+  async function make(ref: Post, media: Kind = output || ref.media) {
     if (busy) return;
     lock(ref.title);
     notify("");
@@ -248,7 +255,7 @@ export function Creator({
         title: ref.title,
         excerpt: ref.excerpt || "",
         url: ref.url,
-        media: output || ref.media,
+        media,
         account_id: aid || null,
       });
       const d = { ...r, ref, account: aid };
@@ -262,6 +269,10 @@ export function Creator({
     } finally {
       lock("");
     }
+  }
+  function toCards(d: Draft) {
+    set({ ...d, media: "图文" });
+    message("已用原稿免费排版，点击图片下载");
   }
   async function save(d: Draft) {
     message("保存中");
@@ -284,22 +295,26 @@ export function Creator({
     <div className="space-y-4">
       <div className="row flex-wrap gap-2">
         <div className="flex gap-2 flex-wrap">
-          {([null, "视频", "图文", "文字"] as const).map((k) => (
-            <button
-              key={k || "all"}
-              className={cn(
-                "px-3 py-2 rounded-lg text-sm",
-                k === kind
-                  ? "bg-slate-900 text-white"
-                  : "bg-white border text-slate-600",
-              )}
-              aria-pressed={k === kind}
-              onClick={() => filter(k)}
-            >
-              {k || "全部"}{" "}
-              {k ? posts.filter((p) => p.media === k).length : posts.length}
-            </button>
-          ))}
+          {pictures ? (
+            <span className="chip good">图文原帖 · {posts.length}</span>
+          ) : (
+            ([null, "视频", "图文", "文字"] as const).map((k) => (
+              <button
+                key={k || "all"}
+                className={cn(
+                  "px-3 py-2 rounded-lg text-sm",
+                  k === kind
+                    ? "bg-slate-900 text-white"
+                    : "bg-white border text-slate-600",
+                )}
+                aria-pressed={k === kind}
+                onClick={() => filter(k)}
+              >
+                {k || "全部"}{" "}
+                {k ? posts.filter((p) => p.media === k).length : posts.length}
+              </button>
+            ))
+          )}
         </div>
         {!!accounts.length && (
           <select
@@ -319,12 +334,19 @@ export function Creator({
       </div>
       <div ref={panel} className="space-y-3">
         {!busy && !draft && recent && (
-          <button
-            className="text-sm text-emerald-700"
-            onClick={() => set(recent)}
-          >
-            打开本标签页上次成稿 · {recent.title}
-          </button>
+          <div className="flex gap-3 flex-wrap">
+            <button
+              className="text-sm text-emerald-700"
+              onClick={() => set(recent)}
+            >
+              打开本标签页上次成稿 · {recent.title}
+            </button>
+            {recent.media !== "图文" && (
+              <Button variant="outline" onClick={() => toCards(recent)}>
+                上次成稿转图文 · 免费
+              </Button>
+            )}
+          </div>
         )}
         {busy && (
           <p role="status" className="panel p-5 flex gap-2">
@@ -342,7 +364,12 @@ export function Creator({
             <span className="chip good">新内容 · 待审核</span>
             <h2>{draft.title}</h2>
             <p className="whitespace-pre-wrap leading-7">{draft.body}</p>
-            <Assets draft={draft} />
+            <Assets key={draft.media} draft={draft} />
+            {draft.media !== "图文" && (
+              <Button variant="outline" onClick={() => toCards(draft)}>
+                转为图文卡片 · 免费
+              </Button>
+            )}
             <div className="flex gap-2 flex-wrap">
               <Button
                 onClick={async () => {
@@ -385,8 +412,14 @@ export function Creator({
       )}
       {posts.length > 0 && (
         <p className="text-xs">
-          近 30 天公开检索 · 类型按链接和摘要判断。YouTube
+          {pictures ? "近一年图文检索" : "近 30 天公开检索"} ·
+          类型按链接和摘要判断。YouTube
           按返回作品播放量排序，其他平台显示摘要中的互动数据。点击制作会调用文案模型。
+        </p>
+      )}
+      {adapt && (
+        <p className="panel p-4 text-sm">
+          当前没有图文原帖。可用上方「专搜图文」查找近一年的图文，或将下方其他类型的作品改写成图文。
         </p>
       )}
       <div className="grid lg:grid-cols-2 gap-4">
@@ -428,8 +461,21 @@ export function Creator({
                     .map(([k, v]) => k + " " + v.toLocaleString())
                     .join(" · ") || "热度未核实"}
                 </span>
-                <Button disabled={!!busy} onClick={() => make(r)}>
-                  做这个选题
+                {!adapt && r.media !== "图文" && output !== "图文" && (
+                  <Button
+                    variant="outline"
+                    disabled={!!busy}
+                    onClick={() => make(r, "图文")}
+                  >
+                    <Images size={15} />
+                    做成图文
+                  </Button>
+                )}
+                <Button
+                  disabled={!!busy}
+                  onClick={() => make(r, adapt ? "图文" : output || r.media)}
+                >
+                  {adapt ? "做成图文" : "做这个选题"}
                 </Button>
               </div>
             </article>
@@ -439,7 +485,11 @@ export function Creator({
       {ready && !list.length && (
         <div className="panel p-5 space-y-3">
           <p>
-            没有找到可核验的{kind || "平台"}作品。可切换分类，或根据「{query}
+            没有找到可核验的{pictures ? "图文" : kind || "平台"}作品。
+            {kind === "图文" && !pictures
+              ? "可点上方「专搜图文」扩大检索范围。"
+              : ""}
+            可根据「{query}
             」直接原创。
           </p>
           <div className="flex flex-wrap gap-2">
@@ -449,7 +499,10 @@ export function Creator({
                 key={media}
                 disabled={!!busy}
                 onClick={() =>
-                  make({ media, platform: "", url: "", title: query, date: "" })
+                  make(
+                    { media, platform: "", url: "", title: query, date: "" },
+                    media,
+                  )
                 }
               >
                 生成{media}

@@ -26,6 +26,7 @@ class Search(BaseModel):
     query: str = Field("", max_length=120)
     platform: Platform | None = None
     ai: bool = False
+    pictures: bool = False
 
 
 def keywords(text: str) -> list[str]:
@@ -231,6 +232,9 @@ async def xhs_mcp(client, query):
                 "评论": info.get("commentCount"),
             },
         )
+        item["media"] = (
+            "视频" if note.get("type") == "video" or note.get("video") else "图文"
+        )
         item["author"] = (note.get("user") or {}).get("nickname")
         items.append(item)
     return {
@@ -357,18 +361,24 @@ def ideas(data, refs):
     return result
 
 
-def lookup(query, platforms):
+def lookup(query, platforms, pictures=False):
     from .config import pool
     from .pipeline import model
 
     with pool.connection() as db:
         client = model(db)
     today = datetime.now(CN).date()
-    start, end = (today - timedelta(days=29)).isoformat(), today.isoformat()
+    start, end = (
+        (today - timedelta(days=364 if pictures else 29)).isoformat(),
+        today.isoformat(),
+    )
     errors = []
+    terms = " ".join(keywords(query)) or query
+    if pictures:
+        terms += " 图文笔记 图集 配图"
     try:
         records = client.search(
-            " ".join(keywords(query)) or query,
+            terms,
             [SITES[p] for p in platforms],
             start,
             end,
@@ -377,6 +387,8 @@ def lookup(query, platforms):
         errors.append(e.detail)
         records = None
     refs = sources(records or [], platforms, start, end)
+    if pictures:
+        refs = [ref for ref in refs if ref["media"] == "图文"]
     refs.sort(key=lambda ref: (bool(ref["metrics"]), ref["date"]), reverse=True)
     return client, refs, errors, end
 
@@ -536,13 +548,15 @@ async def events(request):
     platforms = [request.platform] if request.platform else list(SITES)
     charts = asyncio.create_task(discover(request.model_copy(update={"ai": False})))
     web = (
-        asyncio.create_task(asyncio.to_thread(lookup, request.query, platforms))
+        asyncio.create_task(
+            asyncio.to_thread(lookup, request.query, platforms, request.pictures)
+        )
         if request.ai and request.platform != "youtube"
         else None
     )
     videos = (
         asyncio.create_task(youtube(" ".join(keywords(request.query)) or request.query))
-        if request.platform in (None, "youtube")
+        if not request.pictures and request.platform in (None, "youtube")
         else None
     )
     pending = {charts}
@@ -586,6 +600,8 @@ async def events(request):
 
 @router.post("/live")
 async def live(request: Search):
+    if request.pictures and request.platform == "youtube":
+        raise HTTPException(422, "请选择支持图文的平台")
     if not request.query:
         raise HTTPException(422, "请输入关键词或账号定位")
     return StreamingResponse(

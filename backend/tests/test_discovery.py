@@ -192,6 +192,7 @@ class DiscoveryTests(TestCase):
     def test_streaming_lookup(self):
         import json
         from types import SimpleNamespace
+
         from app.discovery import events
 
         service = SimpleNamespace(
@@ -232,8 +233,9 @@ class DiscoveryTests(TestCase):
         self.assertEqual(social_counts("热门"), {})
 
     def test_youtube(self):
-        from app.discovery import youtube_rows
         import json
+
+        from app.discovery import youtube_rows
 
         def result(vid, age, count):
             return '"videoRenderer":' + json.dumps(
@@ -252,3 +254,31 @@ class DiscoveryTests(TestCase):
         )
         items = youtube_rows(html)
         self.assertEqual([x["metrics"]["播放"] for x in items], [1001, 201])
+
+    def test_picture_search_skips_video_requests(self):
+        import json
+        from types import SimpleNamespace
+
+        from app.discovery import events
+
+        service = SimpleNamespace(
+            config=SimpleNamespace(base_url="https://api.moonshot.cn/v1")
+        )
+
+        async def run():
+            return [
+                json.loads(e)
+                async for e in events(Search(query="主题", ai=True, pictures=True))
+            ]
+
+        with (
+            patch(
+                "app.discovery.lookup", return_value=(service, [], [], None)
+            ) as search,
+            patch("app.discovery.youtube") as youtube,
+            patch("app.discovery.discover", return_value={"boards": []}),
+        ):
+            result = asyncio.run(run())
+            youtube.assert_not_called()
+            self.assertTrue(search.call_args.args[-1])
+            self.assertEqual(result[-1]["stage"], "done")

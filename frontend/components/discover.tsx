@@ -25,6 +25,7 @@ type Story = {
   url: string;
   rank: number;
   kind: string;
+  media?: Post["media"];
   metrics: Record<string, string | number>;
   author?: string;
   published_at?: string;
@@ -40,6 +41,7 @@ type Board = {
   items: Story[];
 };
 type Result = {
+  pictures?: boolean;
   sources?: Post[];
   warnings?: string[];
 
@@ -194,6 +196,7 @@ async function readLive(
   query: string,
   platform: string,
   ai: boolean,
+  pictures: boolean,
   signal: AbortSignal,
   receive: (event: {
     result?: Result;
@@ -206,7 +209,7 @@ async function readLive(
   const r = await fetch("/api/studio/live", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, ai, platform: platform || null }),
+    body: JSON.stringify({ query, ai, pictures, platform: platform || null }),
     signal,
   });
   if (!r.ok || !r.body)
@@ -259,8 +262,9 @@ export default function Discover({
     ai = false,
     p = platform,
     refresh = false,
+    pictures = false,
   ) {
-    const key = JSON.stringify([p, query, ai]);
+    const key = JSON.stringify([p, query, ai, pictures]);
     if (active.current?.key === key) return;
     active.current?.controller.abort();
     const controller = new AbortController();
@@ -277,7 +281,7 @@ export default function Discover({
       return;
     }
     lock(ai ? "正在搜索「" + query + "」的公开作品…" : "正在读取公开榜单…");
-    let current = preview(query, p, charts.current);
+    let current = { ...preview(query, p, charts.current), pictures };
     update(query ? current : null);
     const timer = setTimeout(() => controller.abort(), 95000);
     try {
@@ -291,7 +295,7 @@ export default function Discover({
         if (!signal.aborted) update(data);
         return;
       }
-      await readLive(query, p, ai, signal, (e) => {
+      await readLive(query, p, ai, pictures, signal, (e) => {
         if (signal.aborted) return;
 
         if (e.sources)
@@ -347,7 +351,7 @@ export default function Discover({
       if (item.kind === "笔记" && !posts.some((v) => v.url === item.url))
         posts.push({
           platform: b.platform,
-          media: "图文",
+          media: item.media || "图文",
           url: item.url,
           title: item.title,
           date: "",
@@ -397,13 +401,7 @@ export default function Discover({
             />
           </div>
           <Button type="submit" className="h-12">
-            {busy &&
-            active.current?.key ===
-              JSON.stringify([
-                platform,
-                text.trim(),
-                !!text.trim() && model !== "",
-              ]) ? (
+            {busy ? (
               <LoaderCircle className="animate-spin" size={16} />
             ) : (
               <Sparkles size={16} />
@@ -421,13 +419,24 @@ export default function Discover({
           {model !== "" ? (
             <p>
               {model || "文案模型"} · AI
-              搜索和制作分别计费，点击「做这个选题」才会改写。
+              联网搜索和改写分别计费，已有成稿排成图片免费。
             </p>
           ) : (
             <Link className="text-emerald-700" href="/settings">
               <Settings2 className="inline" size={14} />{" "}
               配置文案模型后即可生成选题
             </Link>
+          )}
+          {!!model && text.trim() && platform !== "youtube" && (
+            <Button
+              type="button"
+              variant="outline"
+              className="text-emerald-700 h-9 text-sm"
+              disabled={!!busy && !!result?.pictures}
+              onClick={() => search(text.trim(), true, platform, false, true)}
+            >
+              专搜图文 · 近一年
+            </Button>
           )}
           {model && text.trim() && (
             <button
@@ -456,7 +465,9 @@ export default function Discover({
               <span>5 分钟内的搜索结果 · 未重复计费</span>
               <button
                 className="text-emerald-700"
-                onClick={() => search(text.trim(), true, platform, true)}
+                onClick={() =>
+                  search(result.terms[0], true, platform, true, result.pictures)
+                }
                 disabled={!text.trim()}
               >
                 重新搜索（计费）
@@ -470,8 +481,13 @@ export default function Discover({
           )}
           {result.terms.length > 0 && (
             <Creator
-              key={result.terms.join("/") + platform}
-              posts={posts}
+              key={result.terms.join("/") + platform + String(result.pictures)}
+              pictures={result.pictures}
+              posts={
+                result.pictures
+                  ? posts.filter((p) => p.media === "图文")
+                  : posts
+              }
               ready={!busy}
               accounts={accounts}
               query={result.terms.join(" ")}
