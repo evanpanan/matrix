@@ -7,14 +7,14 @@ import {
   Heart,
   UserRoundPlus,
   Plus,
-  ArrowUpRight,
+  CloudOff,
   CalendarDays,
   ChevronRight,
 } from "lucide-react";
 import { api, Account, platforms, cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
-type Point = { day: string; views: number; engagements: number };
+type Point = { day: string; views: number | null; engagements: number | null };
 type Post = {
   name: string;
   platform: string;
@@ -39,35 +39,6 @@ const labels: Record<string, string> = {
   failed: "失败",
   unknown: "待核实",
 };
-const demoPosts = [
-  [
-    "AI 效率研究所",
-    "xiaohongshu",
-    "5 个让工作效率翻倍的 AI 工具",
-    "published",
-    "今天 12:30",
-  ],
-  [
-    "数字生活家",
-    "douyin",
-    "用 60 秒看懂多模态大模型",
-    "scheduled",
-    "今天 18:00",
-  ],
-  [
-    "产品观察室",
-    "wechat",
-    "从用户反馈到产品迭代的三个关键步骤",
-    "scheduled",
-    "明天 09:00",
-  ],
-].map(([name, platform, title, status, scheduled_at]) => ({
-  name,
-  platform,
-  title,
-  status,
-  scheduled_at,
-}));
 const sum = (ns: number[]) => ns.reduce((a, b) => a + b, 0);
 function curve(v: number[], height: number, width: number, max: number) {
   const step = width / Math.max(1, v.length - 1),
@@ -90,7 +61,8 @@ function curve(v: number[], height: number, width: number, max: number) {
 }
 export default function Home() {
   const [days, setDays] = useState(7),
-    [demo, toggle] = useState<boolean>(),
+    [retry, refresh] = useState(0),
+    [loading, setLoading] = useState(true),
     [accounts, set] = useState<Account[]>([]),
     [data, load] = useState<{ series: Point[]; posts: Post[] }>({
       series: [],
@@ -101,49 +73,55 @@ export default function Home() {
     [hover, focus] = useState<number>();
   useEffect(() => {
     let live = true;
+    setLoading(true);
+    error("");
+    focus(undefined);
     Promise.all([api("accounts"), api("overview?days=" + days)])
       .then(([a, d]) => {
         if (live) {
           set(a);
           load(d);
-          toggle((v) => v ?? !a.length);
+          setLoading(false);
           error("");
         }
       })
       .catch((e) => {
         if (live) {
           error(e.message);
-          toggle((v) => v ?? true);
+          setLoading(false);
         }
       });
     return () => {
       live = false;
     };
-  }, [days]);
-  const series: Point[] = demo
-    ? Array.from({ length: days }, (_, i) => {
-        const day = new Date(
-          Date.now() - (days - i - 1) * 86400000,
-        ).toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
-        const views =
-          days === 7
-            ? [92000, 149000, 123400, 205000, 173000, 231000, 263200][i]
-            : Math.round(117000 + Math.sin(i * 2) * 42000 + i * 4100);
-        return {
-          day,
-          views,
-          engagements: Math.round(views * (0.06 + (i % 3) * 0.014)),
-        };
-      })
-    : data.series;
-  const values = series.map((p) => p[metric] || 0),
+  }, [days, retry]);
+  if (loading || err)
+    return (
+      <>
+        <h1>工作台概览</h1>
+        <section className="panel text-center py-20 px-5">
+          {loading ? (
+            <p role="status">正在加载矩阵数据…</p>
+          ) : (
+            <div role="alert">
+              <CloudOff size={36} className="text-slate-400 mx-auto mb-4" />
+              <h2>暂时无法读取工作台数据</h2>
+              <p className="mt-2 mb-5">{err}</p>
+              <Button variant="outline" onClick={() => refresh((n) => n + 1)}>
+                重新连接
+              </Button>
+            </div>
+          )}
+        </section>
+      </>
+    );
+  const series = data.series.filter((p) => p[metric] != null);
+  const values = series.map((p) => p[metric]!),
     max = Math.max(4, Math.ceil(Math.max(0, ...values) / 4 / 1000) * 4000);
   const counts = Object.keys(platforms)
     .map((k, i) => ({
       k,
-      n: demo
-        ? [3, 2, 2, 3, 1, 1, 0][i]
-        : accounts.filter((a) => a.platform === k).length,
+      n: accounts.filter((a) => a.platform === k).length,
       color: colors[i],
     }))
     .filter((a) => a.n);
@@ -155,31 +133,15 @@ export default function Home() {
         color + " " + angle + "% " + (angle += (n / total) * 100) + "%",
     )
     .join(",");
+  const subtotal = (ns: (number | null)[]) =>
+    ns.length && ns.every((n) => n != null) ? sum(ns as number[]) : null;
   const cards = [
-    ["矩阵账号", total, UsersRound, "+2", [2, 2, 4, 4, 6, 6, 8, 10]],
-    [
-      "粉丝总数",
-      demo ? 186520 : sum(accounts.map((a) => a.followers || 0)),
-      UserRoundPlus,
-      "12.8%",
-      [1, 3, 2, 5, 4, 7, 6, 9],
-    ],
-    [
-      "总播放量",
-      sum(series.map((s) => s.views || 0)),
-      Eye,
-      "24.6%",
-      series.map((s) => s.views),
-    ],
-    [
-      "互动总量",
-      sum(series.map((s) => s.engagements || 0)),
-      Heart,
-      "18.2%",
-      series.map((s) => s.engagements),
-    ],
+    ["矩阵账号", total, UsersRound],
+    ["粉丝总数", subtotal(accounts.map((a) => a.followers)), UserRoundPlus],
+    ["总播放量", subtotal(data.series.map((s) => s.views)), Eye],
+    ["互动总量", subtotal(data.series.map((s) => s.engagements)), Heart],
   ] as const;
-  const posts = demo ? demoPosts : data.posts;
+  const posts = data.posts;
   return (
     <>
       <div className="row flex-wrap">
@@ -188,9 +150,6 @@ export default function Home() {
           <p className="mt-2">追踪矩阵增长与内容发布进度</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" onClick={() => toggle(!demo)}>
-            {demo ? "退出示例" : "查看示例"}
-          </Button>
           <Button asChild>
             <Link href="/accounts?new=1">
               <Plus size={17} />
@@ -199,22 +158,12 @@ export default function Home() {
           </Button>
         </div>
       </div>
-      {err && (
-        <p role="alert" className="text-amber-700">
-          {err}，真实数据暂不可用
-        </p>
-      )}
       <div className="row">
-        <div className="flex items-center gap-2">
-          <span
-            className={cn("chip", demo ? "bg-amber-50 text-amber-700" : "good")}
-          >
-            {demo === undefined ? "加载中" : demo ? "示例数据" : "我的矩阵"}
-          </span>
-          <span className="muted hidden sm:block">
-            {demo ? "仅供预览，不写入数据库" : "账号与粉丝为当前快照"}
-          </span>
-        </div>
+        <p className="muted">
+          {accounts.length
+            ? "仅汇总已采集的日期，缺失指标显示为 —"
+            : "暂无账号，请先添加账号"}
+        </p>
         <div className="flex gap-1 items-center">
           <CalendarDays size={16} className="mr-2 text-slate-400" />
           {[7, 30].map((d) => (
@@ -234,7 +183,7 @@ export default function Home() {
         </div>
       </div>
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-        {cards.map(([name, n, Icon, delta, line], i) => (
+        {cards.map(([name, n, Icon], i) => (
           <div key={name} className="panel p-4 sm:p-5">
             <div className="row text-slate-500">
               {name}
@@ -253,34 +202,12 @@ export default function Home() {
               </span>
             </div>
             <div className="font-bold tracking-tight text-xl sm:text-[27px] mt-3">
-              {!demo &&
-              ((i === 1 && !accounts.some((a) => a.followers != null)) ||
-                (i > 1 && !series.length))
-                ? "—"
-                : n.toLocaleString("en-US")}
+              {n?.toLocaleString("en-US") ?? "—"}
             </div>
-            <div className="row mt-3">
-              {demo ? (
-                <span className="text-emerald-600 flex items-center text-xs">
-                  <ArrowUpRight size={14} />
-                  {delta}
-                </span>
-              ) : (
-                <small>{i < 2 ? "当前" : "区间累计"}</small>
-              )}
-              {(demo || i > 1) && line.length > 1 && (
-                <svg
-                  viewBox="0 0 86 28"
-                  className="w-[43%] max-w-24 overflow-visible"
-                >
-                  <path
-                    d={curve([...line], 28, 86, Math.max(1, ...line))}
-                    stroke={colors[i]}
-                    strokeWidth="2"
-                    fill="none"
-                  />
-                </svg>
-              )}
+            <div className="mt-3">
+              <small>
+                {n == null ? "暂无完整数据" : i < 2 ? "当前" : "区间累计"}
+              </small>
             </div>
           </div>
         ))}
@@ -299,7 +226,11 @@ export default function Home() {
               <option value="engagements">互动量</option>
             </select>
           </div>
-          {series.length ? (
+          {series.length === 1 ? (
+            <p className="text-center py-24">
+              {series[0].day} · {values[0].toLocaleString()}
+            </p>
+          ) : series.length ? (
             <div
               className="relative mt-9 ml-12 mb-7 h-48"
               onMouseLeave={() => focus(undefined)}
@@ -435,11 +366,7 @@ export default function Home() {
                   <td className="font-medium">{p.title}</td>
                   <td>{platforms[p.platform]}</td>
                   <td>{p.name}</td>
-                  <td>
-                    {demo
-                      ? p.scheduled_at
-                      : new Date(p.scheduled_at).toLocaleString("zh-CN")}
-                  </td>
+                  <td>{new Date(p.scheduled_at).toLocaleString("zh-CN")}</td>
                   <td>
                     <span
                       className={cn("chip", p.status === "published" && "good")}

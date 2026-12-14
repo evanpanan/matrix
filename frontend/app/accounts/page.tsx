@@ -18,6 +18,7 @@ const split = (v: string) =>
     .filter(Boolean);
 export default function Accounts() {
   const [rows, set] = useState<Account[]>([]),
+    [loaded, ready] = useState(false),
     [q, search] = useState(""),
     [filter, choose] = useState(""),
     [editing, edit] = useState<Account | null>(),
@@ -26,7 +27,11 @@ export default function Accounts() {
     [busy, lock] = useState(false);
   const refresh = () =>
     api("accounts")
-      .then(set)
+      .then((a) => {
+        set(a);
+        ready(true);
+        error("");
+      })
       .catch((e) => error(e.message));
   useEffect(() => {
     refresh();
@@ -92,7 +97,13 @@ export default function Accounts() {
       <div className="row">
         <div>
           <h1>账号矩阵</h1>
-          <p className="mt-2">管理 {rows.length} 个账号及其定位与人设</p>
+          <p className="mt-2">
+            {loaded
+              ? "管理 " + rows.length + " 个账号及其定位与人设"
+              : err
+                ? "账号数据不可用"
+                : "正在加载账号…"}
+          </p>
         </div>
         <Button onClick={() => open(null)}>
           <Plus size={17} />
@@ -128,7 +139,7 @@ export default function Accounts() {
           {err}
         </p>
       )}
-      {!visible.length && !err && (
+      {loaded && !visible.length && !err && (
         <div className="panel text-center py-24">
           <UsersRound className="mx-auto text-emerald-500 mb-4" size={38} />
           <h2>{rows.length ? "没有匹配的账号" : "添加第一个矩阵账号"}</h2>

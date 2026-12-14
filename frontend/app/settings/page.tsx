@@ -5,7 +5,7 @@ import { api, cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 export default function Settings() {
   const [cfg, set] = useState<Record<string, string>>({}),
-    [configured, mark] = useState(false),
+    [configured, mark] = useState<boolean>(),
     [busy, lock] = useState(""),
     [show, reveal] = useState(false),
     [scene, choose] = useState("copy"),
@@ -89,7 +89,11 @@ export default function Settings() {
             大模型服务
           </h2>
           <span className={cn("chip", configured && "good")}>
-            {configured ? "已保存密钥" : "未配置"}
+            {configured === undefined
+              ? "状态未知"
+              : configured
+                ? "已保存密钥"
+                : "未配置"}
           </span>
         </div>
         {field("base_url", "Base URL", "https://api.openai.com/v1")}
