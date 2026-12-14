@@ -95,3 +95,28 @@ class DiscoveryTests(TestCase):
 
         with patch.dict(os.environ, XHS_MCP_URL="http://localhost:18060"):
             self.assertEqual(asyncio.run(run())["items"][0]["metrics"]["点赞"], "2万")
+
+    def test_x_fallback(self):
+        from datetime import datetime
+        from app.discovery import CN, chart, _cache
+
+        def respond(request):
+            if request.url.host == "trends24.in":
+                return httpx.Response(403)
+            self.assertEqual(request.url.path, "/zh/tools/hot-search/x/")
+            page = (
+                datetime.now(CN).strftime("%Y-%m-%d %H:%M")
+                + '（北京时间）<tr><td class="bl__rank num">1</td><th><a href="https://x.com/search?q=keyword">keyword</a></th></tr>'
+            )
+            return httpx.Response(200, text=page)
+
+        async def get():
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(respond)
+            ) as client:
+                return await chart(client, "x")
+
+        with patch.dict(_cache, {}, clear=True):
+            b = asyncio.run(get())
+            self.assertEqual(b["source"], "okdata")
+            self.assertEqual(b["items"][0]["metrics"], {})

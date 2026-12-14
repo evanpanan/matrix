@@ -46,7 +46,7 @@ BASE = "https://okdata.online/zh/tools/hot-search/"
 CHARTS = {
     "video": ("douyin", "抖音低粉爆款榜", BASE + "douyin/videos-low-fan/"),
     "dy": ("douyin", "抖音热搜", "https://aweme.snssdk.com/aweme/v1/hot/search/list/"),
-    "x": ("x", "X 全球趋势 · Trends24", "https://trends24.in/"),
+    "x": ("x", "X 全球趋势", "https://trends24.in/"),
     "red": ("xiaohongshu", "小红书话题榜", BASE + "xiaohongshu/"),
 }
 SEARCH = {
@@ -204,9 +204,9 @@ async def chart(client, key):
         if not rows:
             raise ValueError()
     except (httpx.HTTPError, KeyError, ValueError, TypeError):
-        if key != "dy":
+        if key not in ("dy", "x"):
             raise
-        url = BASE + "douyin/"
+        url = BASE + ("douyin/" if key == "dy" else "x/")
         r = await client.get(url)
         r.raise_for_status()
         dt, rows = public_table(r.text, p)
