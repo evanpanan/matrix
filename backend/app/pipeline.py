@@ -75,6 +75,7 @@ def ask(client, scene, prompt, data):
 
 
 class Topic(BaseModel):
+    ai_idea: bool = False
     account_id: UUID
     platform: Literal[
         "wechat", "channels", "douyin", "xiaohongshu", "x", "youtube", "reddit"
@@ -94,7 +95,11 @@ def ingest(db, a, t):
     import hashlib
 
     url = str(t.url)
-    key = hashlib.sha256((str(a["user_id"]) + url).encode()).hexdigest()
+    # Different angles can share a source. Preserve the original imported topic.
+    identity = str(a["user_id"]) + url
+    if t.ai_idea:
+        identity += "\0idea\0" + t.title
+    key = hashlib.sha256(identity.encode()).hexdigest()
     id = one(
         db,
         """insert into viral_topics(platform,external_id,url,title,body,views,likes,comments,saves,published_at,cover_url)

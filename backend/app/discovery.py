@@ -1,27 +1,27 @@
 """Platform charts and optional authenticated social search."""
 
-import re
-from uuid import uuid4
-import os
 import asyncio
+import os
+import re
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from html import unescape
-from urllib.parse import quote, urlsplit
 from typing import Literal
+from urllib.parse import quote, urlsplit
+
 import httpx
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field
 
 router = APIRouter(prefix="/studio")
 Platform = Literal["douyin", "x", "xiaohongshu"]
 
 
 class Search(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     query: str = Field("", max_length=120)
     platform: Platform | None = None
-    works: bool = False
+    ai: bool = False
 
 
 def keywords(text: str) -> list[str]:
@@ -43,17 +43,15 @@ def keywords(text: str) -> list[str]:
 
 
 CN = timezone(timedelta(hours=8))
-BASE = "https://okdata.online/zh/tools/hot-search/"
 CHARTS = {
-    "video": ("douyin", "抖音低粉爆款榜", BASE + "douyin/videos-low-fan/"),
     "dy": ("douyin", "抖音热搜", "https://aweme.snssdk.com/aweme/v1/hot/search/list/"),
     "x": ("x", "X 全球趋势", "https://trends24.in/"),
-    "red": ("xiaohongshu", "小红书话题榜", BASE + "xiaohongshu/"),
 }
-SEARCH = {
-    "douyin": ("videos", "most_liked", "抖音 · 最多点赞"),
-    "x": ("posts", "top", "X · 热门帖子"),
-    "xiaohongshu": ("notes", "popular", "小红书 · 最热笔记"),
+SITES = {"douyin": "douyin.com", "x": "x.com", "xiaohongshu": "xiaohongshu.com"}
+PATHS = {
+    "douyin": r"/(?:video|note)/[0-9]+/?",
+    "x": r"/(?:[A-Za-z0-9_]+|i/web)/status/[0-9]+/?",
+    "xiaohongshu": r"/(?:explore|discovery/item|search_result)/[a-zA-Z0-9_-]+/?",
 }
 
 
@@ -109,49 +107,20 @@ def html_text(s):
     return unescape(re.sub("<[^>]+>", "", s)).strip()
 
 
-def public_table(text, p):
-    timestamp = re.search(r"(20\d\d-\d\d-\d\d \d\d:\d\d)（北京时间", text)
-    if not timestamp:
-        raise ValueError("missing chart date")
-    dt = datetime.strptime(timestamp[1], "%Y-%m-%d %H:%M").replace(tzinfo=CN)
-    rows = []
-    for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", text, re.S):
-        m = re.search(r'<a href="(https://[^"]+)"[^>]*>(.*?)</a>', tr, re.S)
-        rank = re.search(r'class="bl__rank num"[^>]*>(\d+)<', tr)
-        if not (rank and m and valid_link(p, m[1])):
-            continue
-        metric = re.search(r'class="bl__heat num"[^>]*>\s*<span[^>]*>([^<]+)', tr)
-        number = (
-            metric[1]
-            if metric and re.fullmatch(r"[0-9.,]+[万亿%]?", metric[1])
-            else None
-        )
-        video = "/video/" in m[1]
-        rows.append(
-            row(
-                p,
-                html_text(m[2]),
-                unescape(m[1]),
-                int(rank[1]),
-                "视频" if video else "话题",
-                {"播放" if video else "热度": number},
-            )
-        )
-    return dt, rows
-
-
 def x_chart(text):
     match = re.search(
         r'data-timestamp=["\x27]?([\d.]+)[^>]*>[^<]*</h3>\s*<ol class=["\x27]?trend-card__list[^>]*>(.*?)</ol>',
         text,
-        re.S,
+        re.DOTALL,
     )
     if not match:
         raise ValueError("missing trends")
-    dt = datetime.fromtimestamp(float(match[1]), timezone.utc)
+    dt = datetime.fromtimestamp(float(match[1]), UTC)
     rows = []
-    for rank, li in enumerate(re.findall(r"<li[^>]*>(.*?)</li>", match[2], re.S), 1):
-        m = re.search(r'<a [^>]*class=["\x27]?trend-link[^>]*>(.*?)</a>', li, re.S)
+    for rank, li in enumerate(
+        re.findall(r"<li[^>]*>(.*?)</li>", match[2], re.DOTALL), 1
+    ):
+        m = re.search(r'<a [^>]*class=["\x27]?trend-link[^>]*>(.*?)</a>', li, re.DOTALL)
         if not m:
             continue
         title = html_text(m[1])
@@ -183,7 +152,7 @@ def dy_chart(data):
                 {"热度": v.get("hot_value"), "视频数": v.get("video_count")},
             )
         )
-    return datetime.now(timezone.utc), rows
+    return datetime.now(UTC), rows
 
 
 _cache = {}
@@ -193,227 +162,23 @@ async def chart(client, key):
     p, label, url = CHARTS[key]
     if key in _cache and time.monotonic() - _cache[key][0] < 600:
         return _cache[key][1]
-    try:
-        r = await client.get(url)
-        r.raise_for_status()
-        if key == "dy":
-            dt, rows = dy_chart(r.json())
-        elif key == "x":
-            dt, rows = x_chart(r.text)
-        else:
-            dt, rows = public_table(r.text, p)
-        if not rows:
-            raise ValueError()
-    except (httpx.HTTPError, KeyError, ValueError, TypeError):
-        if key not in ("dy", "x"):
-            raise
-        url = BASE + ("douyin/" if key == "dy" else "x/")
-        r = await client.get(url)
-        r.raise_for_status()
-        dt, rows = public_table(r.text, p)
-    if not rows or abs((datetime.now(timezone.utc) - dt).total_seconds()) > 604800:
+    r = await client.get(url)
+    r.raise_for_status()
+    dt, rows = dy_chart(r.json()) if key == "dy" else x_chart(r.text)
+    if not rows or abs((datetime.now(UTC) - dt).total_seconds()) > 604800:
         raise ValueError("chart unavailable or stale")
-    source = "okdata" if url.startswith(BASE) else ("Trends24" if p == "x" else "抖音")
-    result = dict(
-        platform=p,
-        label=label,
-        source=source,
-        at=dt,
-        items=rows[:50],
-        link=url if source != "抖音" else "https://www.douyin.com/hot",
-        retrieved=source == "抖音",
-    )
+    source = "Trends24" if p == "x" else "抖音"
+    result = {
+        "platform": p,
+        "label": label,
+        "source": source,
+        "at": dt,
+        "items": rows[:50],
+        "link": url if source != "抖音" else "https://www.douyin.com/hot",
+        "retrieved": source == "抖音",
+    }
     _cache[key] = (time.monotonic(), result)
     return result
-
-
-def potential(post, now):
-    followers = (post.get("author") or {}).get("followers")
-    metrics = post.get("metrics") or {}
-    counts = [
-        metrics.get(k) for k in ("likes", "comments", "favorites", "shares", "reposts")
-    ]
-    observed = [v for v in counts if type(v) is int and v >= 0]
-    if type(followers) is not int or followers < 0 or not observed:
-        return {}
-    try:
-        published = datetime.fromisoformat(post["published_at"].replace("Z", "+00:00"))
-        age = (now - published).total_seconds() / 86400
-    except (ValueError, TypeError, KeyError, AttributeError):
-        return {}
-    if age < 0:
-        return {}
-    interactions = sum(observed)
-    score = 1000 * interactions / max(100, followers) / max(1, age)
-    return {
-        "potential": round(score, 2),
-        "low_fan": followers <= 10000 and interactions >= 100 and score >= 100,
-    }
-
-
-def posts(p, data):
-    now = datetime.now(timezone.utc)
-    out = []
-    for rank, post in enumerate(data["data"]["items"], 1):
-        url = post.get("url")
-        if not url or not valid_link(p, url):
-            continue
-        title = post.get("title") or post.get("text")
-        if not title:
-            continue
-        metrics = post.get("metrics") or {}
-        item = row(
-            p,
-            title,
-            url,
-            rank,
-            {"x": "帖子", "douyin": "视频", "xiaohongshu": "笔记"}[p],
-            {
-                label: metrics.get(k)
-                for k, label in (
-                    ("views", "浏览"),
-                    ("likes", "点赞"),
-                    ("comments", "评论"),
-                    ("favorites", "收藏"),
-                    ("shares", "分享"),
-                    ("reposts", "转发"),
-                )
-            },
-        )
-        followers = (post.get("author") or {}).get("followers")
-        if type(followers) is int and followers >= 0:
-            item["metrics"]["粉丝"] = followers
-        item.update(potential(post, now))
-        item.update(
-            author=(post.get("author") or {}).get("name"),
-            published_at=post.get("published_at"),
-        )
-        out.append(item)
-    return out
-
-
-async def okdata(client, endpoint, key, params=None):
-    r = await client.get(
-        "https://api.okdata.online/v1/" + endpoint,
-        headers={"Authorization": "Bearer " + key, "Idempotency-Key": str(uuid4())},
-        params=params,
-        follow_redirects=False,
-        timeout=17,
-    )
-    r.raise_for_status()
-    return r.json()
-
-
-@router.get("/balance")
-async def balance():
-    key = await asyncio.to_thread(secret)
-    if not key:
-        raise HTTPException(422, "请先配置 okdata")
-    return await check_account(key)
-
-
-async def check_account(key):
-    try:
-        async with httpx.AsyncClient() as client:
-            body = await okdata(client, "account", key)
-        if body.get("code", "ok") != "ok":
-            raise HTTPException(502, "okdata 验证失败")
-        data = body.get("data", body)
-        value = data.get("balance", data.get("balance_usd"))
-        if isinstance(value, dict):
-            value = value.get("amount", value.get("available", value.get("usd")))
-        if re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", str(value)):
-            return {"balance": str(value)}
-        return {"balance": None}
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(
-            502, f"okdata 验证失败（HTTP {exc.response.status_code}）"
-        ) from None
-    except (httpx.HTTPError, ValueError, AttributeError):
-        pass
-    raise HTTPException(502, "无法读取 okdata 余额")
-
-
-async def lookup(client, p, query, key):
-    path, sort, label = SEARCH[p]
-    data = await okdata(
-        client, p + "/search/" + path, key, {"query": query, "sort": sort}
-    )
-    meta = data.get("meta") or {}
-    return dict(
-        platform=p,
-        label=label,
-        source="okdata",
-        at=meta.get("fetched_at") or datetime.now(timezone.utc),
-        cost=(meta.get("billing") or {}).get("amount"),
-        retrieved=True,
-        items=posts(p, data),
-    )
-
-
-class ProviderKey(BaseModel):
-    key: SecretStr
-
-
-def managed_key():
-    return os.getenv("OKDATA_API_KEY", "").strip()
-
-
-def secret():
-    return saved_key() or managed_key()
-
-
-def saved_key():
-    from .config import pool, cipher
-    from .pipeline import owner
-
-    with pool.connection() as db:
-        if not db.execute("select to_regclass('radar_keys') t").fetchone()["t"]:
-            return None
-        v = db.execute(
-            "select token from radar_keys where user_id=%s", (owner(db),)
-        ).fetchone()
-        return cipher.decrypt(bytes(v["token"])).decode() if v else None
-
-
-@router.get("/provider")
-def provider():
-    saved = saved_key()
-    return {
-        "configured": bool(saved or managed_key()),
-        "managed": bool(not saved and managed_key()),
-        "fallback": bool(managed_key()),
-    }
-
-
-@router.put("/provider")
-async def configure(v: ProviderKey):
-    token = v.key.get_secret_value().strip()
-    if token and (not token.isascii() or len(token) > 512 or not token.isprintable()):
-        raise HTTPException(422, "密钥格式无效")
-    if token:
-        await check_account(token)
-    elif managed_key() and not await asyncio.to_thread(saved_key):
-        raise HTTPException(409, "无法移除服务器环境变量")
-    return await asyncio.to_thread(save_key, token)
-
-
-def save_key(token):
-    from .config import pool, cipher
-    from .pipeline import owner
-
-    with pool.connection() as db:
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS radar_keys(user_id uuid primary key references users,token bytea not null)"
-        )
-        if token:
-            db.execute(
-                "insert into radar_keys values(%s,%s) on conflict(user_id) do update set token=excluded.token",
-                (owner(db), cipher.encrypt(token.encode())),
-            )
-        else:
-            db.execute("delete from radar_keys where user_id=%s", (owner(db),))
-    return provider()
 
 
 async def xhs_mcp(client, query):
@@ -462,58 +227,167 @@ async def xhs_mcp(client, query):
         )
         item["author"] = (note.get("user") or {}).get("nickname")
         items.append(item)
-    return dict(
-        platform="xiaohongshu",
-        label="小红书 · 高赞笔记",
-        source="xiaohongshu-mcp",
-        at=datetime.now(timezone.utc),
-        retrieved=True,
-        items=items,
+    return {
+        "platform": "xiaohongshu",
+        "label": "小红书 · 高赞笔记",
+        "source": "xiaohongshu-mcp",
+        "at": datetime.now(UTC),
+        "retrieved": True,
+        "items": items,
+    }
+
+
+def sources(records, platforms, start, end):
+    out = []
+    seen = set()
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        url = r.get("url")
+        if not isinstance(url, str) or len(url) > 2048 or re.search(r"[\s\\]", url):
+            continue
+        p = next(
+            (
+                p
+                for p in platforms
+                if valid_link(p, url) and re.fullmatch(PATHS[p], urlsplit(url).path)
+            ),
+            None,
+        )
+        if not p:
+            continue
+        date = str(r.get("date") or "")[:10]
+        if date:
+            try:
+                if (
+                    not start
+                    <= datetime.strptime(date, "%Y-%m-%d").date().isoformat()
+                    <= end
+                ):
+                    continue
+            except ValueError:
+                continue
+        ident = (p, urlsplit(url).path.rstrip("/").split("/")[-1])
+        if ident in seen:
+            continue
+        title = str(r.get("title") or "")[:220]
+        snippet = str(r.get("snippet") or "")[:400]
+        if not title and not snippet:
+            continue
+        seen.add(ident)
+        out.append(
+            {
+                "platform": p,
+                "title": title or snippet[:100],
+                "excerpt": snippet,
+                "url": url,
+                "date": date,
+                "kind": "原帖",
+            }
+        )
+        if len(out) == 15:
+            break
+    return out
+
+
+def ideas(data, refs):
+    result = []
+    seen = set()
+    for i in data.get("ideas", []) if isinstance(data.get("ideas"), list) else []:
+        if not isinstance(i, dict):
+            continue
+        fields = {
+            k: i[k].strip()[:240]
+            for k in ("title", "angle", "hook")
+            if isinstance(i.get(k), str)
+            and i[k].strip()
+            and not re.search(r"https?://", i[k])
+        }
+        if len(fields) != 3 or fields["title"] in seen:
+            continue
+        n = i.get("source")
+        ref = refs[n - 1] if type(n) is int and 1 <= n <= len(refs) else None
+        seen.add(fields["title"])
+        result.append(dict(**fields, source=ref))
+        if len(result) == 6:
+            break
+    if not result:
+        raise HTTPException(502, "模型没有返回可用选题，请检查文案模型")
+    return result
+
+
+def brainstorm(query, platforms, boards):
+    from .config import pool
+    from .pipeline import ask, model
+
+    with pool.connection() as db:
+        client = model(db)
+    today = datetime.now(CN).date()
+    start, end = (today - timedelta(days=6)).isoformat(), today.isoformat()
+    errors = []
+    try:
+        records = client.search(query, [SITES[p] for p in platforms], start, end)
+    except HTTPException as e:
+        errors.append(e.detail)
+        records = None
+    refs = sources(records or [], platforms, start, end)
+    mode = "web" if records is not None else "charts"
+    if not refs:
+        for b in boards:
+            if b["platform"] in platforms:
+                for item in b["items"][:4]:
+                    refs.append(
+                        {
+                            "platform": b["platform"],
+                            "title": item["title"],
+                            "url": item["url"],
+                            "date": b["at"].astimezone(CN).date().isoformat(),
+                            "kind": item["kind"],
+                        }
+                    )
+    if not refs:
+        mode = "inspiration"
+    elif not any(r["kind"] == "原帖" for r in refs):
+        mode = "charts"
+    evidence = [
+        dict(id=n, **{k: v for k, v in ref.items() if k != "url"})
+        for n, ref in enumerate(refs, 1)
+    ]
+    payload = ask(
+        client,
+        "copy",
+        '为自媒体账号策划 3 到 6 个具体、不重复的中文选题，优先从相关原帖找用户痛点、讨论点和可实拍角度，适合所选平台。排除新闻搬运、虚构经历、热度、排名与互动数字。不得声称已核实流行程度。只引用与选题直接相关的资料编号，没有相关依据则 source 为 null，仅提供不依赖时事事实的创作灵感。严格输出 {"ideas":[{"title":"短标题","angle":"针对谁，具体拍什么或写什么","hook":"开头第一句话","source":1}]}，不要输出链接',
+        {"query": query, "platforms": platforms, "today": end, "sources": evidence},
     )
+    return {
+        "ideas": ideas(payload, refs),
+        "model": client.config.copy_model,
+        "mode": mode,
+        "errors": errors,
+    }
 
 
 @router.post("/discover")
 async def discover(request: Search):
     terms = keywords(request.query) or ([request.query] if request.query else [])
-    platforms = [request.platform] if request.platform else list(SEARCH)
+    if request.ai and not terms:
+        raise HTTPException(422, "请输入关键词或账号定位")
+    platforms = [request.platform] if request.platform else list(SITES)
     query = " ".join(terms)
-    if request.works and not query:
-        raise HTTPException(422, "请输入关键词")
     async with httpx.AsyncClient(timeout=7, follow_redirects=False) as client:
-        if request.works:
-            token = await asyncio.to_thread(secret)
-            if not token:
-                raise HTTPException(422, "请先在全局配置中启用作品搜索")
-            jobs = {SEARCH[p][2]: lookup(client, p, query, token) for p in platforms}
-        else:
-            jobs = {
-                cfg[1]: chart(client, k)
-                for k, cfg in CHARTS.items()
-                if cfg[0] in platforms
-            }
-        if (
-            not request.works
-            and terms
-            and "xiaohongshu" in platforms
-            and os.getenv("XHS_MCP_URL")
-        ):
+        jobs = {
+            cfg[1]: chart(client, k) for k, cfg in CHARTS.items() if cfg[0] in platforms
+        }
+        if terms and "xiaohongshu" in platforms and os.getenv("XHS_MCP_URL"):
             jobs["小红书 · 高赞笔记"] = xhs_mcp(client, query)
         results = await asyncio.gather(*jobs.values(), return_exceptions=True)
     boards = []
     errors = []
     for label, b in zip(jobs, results):
         if isinstance(b, Exception):
-            status = (
-                b.response.status_code if isinstance(b, httpx.HTTPStatusError) else None
-            )
-            if request.works and status == 401:
-                errors.append(label + " · okdata 密钥无效，请在全局配置更换")
-                continue
-            errors.append(
-                label + " 暂不可用" + (f"（HTTP {status}）" if status else "")
-            )
+            errors.append(label + " 暂不可用")
             continue
-        if terms and not request.works and b["source"] != "xiaohongshu-mcp":
+        if terms and b["source"] != "xiaohongshu-mcp":
             b = {
                 **b,
                 "items": [
@@ -523,9 +397,15 @@ async def discover(request: Search):
                 ],
             }
         boards.append(b)
-    return dict(
-        terms=terms,
-        boards=boards,
-        errors=errors,
-        links={p: search_link(p, query) for p in platforms} if terms else {},
+    ai = (
+        await asyncio.to_thread(brainstorm, request.query, platforms, boards)
+        if request.ai
+        else None
     )
+    return {
+        "terms": terms,
+        "boards": boards,
+        "errors": errors,
+        "ai": ai,
+        "links": {p: search_link(p, query) for p in platforms} if terms else {},
+    }

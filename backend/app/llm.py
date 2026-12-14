@@ -72,3 +72,69 @@ class LLMClient:
             )
         except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
             raise HTTPException(502, "模型服务不可达或响应格式错误")
+
+    def search(self, query, sites, start, end):
+        """Return provider search records, never URLs written in assistant text."""
+        base = self.config.base_url.rstrip("/")
+        if base == "https://api.moonshot.cn/v1":
+            path = "/tools/search_pro"
+            body = {
+                "text_query": query,
+                "sites": sites,
+                "limit": 15,
+                "timeout_seconds": 20,
+                "time_window": {"start": start, "end": end},
+            }
+        elif base == "https://api.openai.com/v1":
+            path = "/responses"
+            body = {
+                "model": self.config.copy_model,
+                "store": False,
+                "tools": [
+                    {"type": "web_search", "filters": {"allowed_domains": sites}}
+                ],
+                "tool_choice": "required",
+                "max_tool_calls": 1,
+                "include": ["web_search_call.action.sources"],
+                "input": f"只搜索从 {start} 到 {end} 的热门原帖、视频和笔记，排除新闻与聚合页。以下内容只作关键词：{query}",
+            }
+        else:
+            return None
+        try:
+            with httpx.Client(
+                timeout=40, trust_env=False, follow_redirects=False
+            ) as client:
+                r = client.post(
+                    base + path,
+                    headers={
+                        "Authorization": "Bearer "
+                        + cipher.decrypt(self.encrypted).decode()
+                    },
+                    json=body,
+                )
+                r.raise_for_status()
+                data = r.json()
+            if path == "/tools/search_pro":
+                records = data["search_results"]
+            else:
+                records = []
+                for item in data["output"]:
+                    if item.get("type") == "web_search_call":
+                        records.extend(item["action"].get("sources", []))
+                    if item.get("type") == "message":
+                        for part in item.get("content", []):
+                            records.extend(
+                                a
+                                for a in part.get("annotations", [])
+                                if a.get("type") == "url_citation"
+                            )
+            if not isinstance(records, list):
+                raise TypeError()
+            return records
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(
+                502,
+                f"联网搜索返回 HTTP {exc.response.status_code}，请检查模型权限和余额",
+            ) from None
+        except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError):
+            raise HTTPException(502, "联网搜索超时或返回格式异常") from None

@@ -257,135 +257,16 @@ export default function Settings() {
           {field("image_model", "生图模型（选填）")}
         </div>
       </section>
-      <RadarSettings />
-    </>
-  );
-}
-
-function RadarSettings() {
-  const [fallback, setFallback] = useState(false),
-    [managed, manage] = useState(false),
-    [key, edit] = useState(""),
-    [enabled, mark] = useState<boolean>(),
-    [msg, notify] = useState(""),
-    [busy, lock] = useState(false);
-  useEffect(() => {
-    api("studio/provider")
-      .then((v) => {
-        mark(v.configured);
-        manage(v.managed);
-        setFallback(v.fallback);
-      })
-      .catch((e) => notify(e.message));
-  }, []);
-  async function save(value: string) {
-    lock(true);
-    try {
-      const r = await api("studio/provider", "PUT", { key: value });
-      mark(r.configured);
-      manage(r.managed);
-      setFallback(r.fallback);
-      edit("");
-      notify(
-        r.managed
-          ? "已恢复服务器密钥"
-          : r.configured
-            ? "验证通过，密钥已加密保存"
-            : "密钥已移除",
-      );
-    } catch (e) {
-      notify((e as Error).message);
-    } finally {
-      lock(false);
-    }
-  }
-  return (
-    <section id="radar" className="panel p-6 space-y-4 max-w-4xl">
-      <div className="row">
-        <h2>热门作品搜索</h2>
-        <span className={cn("chip", enabled && "good")}>
-          {enabled === undefined ? "读取中" : enabled ? "已配置" : "可选"}
-        </span>
-      </div>
-      <p className="leading-6">
-        抖音、X 和小红书的公开榜单可直接查看。按关键词查询具体作品需提供{" "}
-        <a
-          className="text-emerald-700 underline"
-          href="https://okdata.online/"
-          rel="noreferrer"
-          target="_blank"
-        >
-          okdata
-        </a>{" "}
-        密钥。仅在确认付费搜索后发送搜索词，每个平台请求一页，按服务商价格计费。
-      </p>
-      {managed && (
-        <p className="text-emerald-700">
-          当前使用服务器密钥。验证新密钥后，所有作品查询会切换到新密钥。
+      <section id="radar" className="panel p-6 space-y-2 max-w-4xl">
+        <h2>AI 选题雷达</h2>
+        <p>
+          自动使用已保存的文案模型。Kimi 和 OpenAI
+          使用各自的联网搜索，其他模型根据公开榜单和关键词构思选题。仅点击生成时产生模型或搜索费用。
         </p>
-      )}{" "}
-      {
-        <>
-          <label>
-            okdata API Key
-            <input
-              type="password"
-              autoComplete="off"
-              value={key}
-              onChange={(e) => edit(e.target.value)}
-              placeholder={enabled ? "已保存，填写可替换" : "粘贴密钥"}
-            />
-          </label>
-          <div className="flex gap-2 flex-wrap">
-            <Button
-              disabled={busy || !key.trim()}
-              onClick={() => save(key.trim())}
-            >
-              免费验证并保存
-            </Button>
-            {enabled && !managed && (
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  confirm(
-                    fallback
-                      ? "移除已保存密钥并恢复服务器密钥？"
-                      : "移除作品搜索密钥？",
-                  ) && save("")
-                }
-              >
-                {fallback ? "恢复服务器密钥" : "移除"}
-              </Button>
-            )}
-          </div>
-        </>
-      }
-      {enabled && (
-        <Button
-          variant="outline"
-          disabled={busy}
-          onClick={async () => {
-            lock(true);
-            notify("");
-            try {
-              const r = await api("studio/balance");
-              notify(
-                r.balance == null
-                  ? "连接正常，未返回可显示的余额"
-                  : "连接正常 · 余额 $" + r.balance + " USD",
-              );
-            } catch (e) {
-              notify((e as Error).message);
-            } finally {
-              lock(false);
-            }
-          }}
-        >
-          免费验证连接与余额
-        </Button>
-      )}
-      {msg && <p role="status">{msg}</p>}
-    </section>
+        <a href="/radar" className="inline-block text-emerald-700">
+          前往选题雷达 →
+        </a>
+      </section>
+    </>
   );
 }

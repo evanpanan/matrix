@@ -109,6 +109,7 @@ export default function Workspace() {
   useEffect(() => {
     load(null);
     if (m !== "radar" || advanced) refresh();
+    else api("accounts").then(set).catch(() => set([]));
   }, [aid, m, advanced]);
   const act: Action = async (path, body = {}, method = "POST") => {
     lock(true);
@@ -159,7 +160,7 @@ export default function Workspace() {
     return (
       <>
         <h1>选题雷达</h1>
-        <Discover auto />
+        <Discover auto accounts={accounts} onSaved={refresh} />
         <button
           onClick={() => showAdvanced(true)}
           className="text-slate-500 hover:text-emerald-700 text-sm"

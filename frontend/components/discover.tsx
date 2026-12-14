@@ -7,26 +7,18 @@ import {
   LoaderCircle,
   Copy,
   Check,
-  Flame,
+  Sparkles,
   Settings2,
   ChevronDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { api, cn } from "@/lib/utils";
+import { api, cn, Account } from "@/lib/utils";
 const names: Record<string, string> = {
   douyin: "抖音",
   x: "X",
   xiaohongshu: "小红书",
 };
-const prices: Record<string, string> = {
-  douyin: "0.022",
-  x: "0.006",
-  xiaohongshu: "0.045",
-  "": "0.073",
-};
 type Story = {
-  potential?: number;
-  low_fan?: boolean;
   title: string;
   url: string;
   rank: number;
@@ -42,10 +34,23 @@ type Board = {
   link?: string;
   at: string;
   retrieved: boolean;
-  cost?: string;
+
   items: Story[];
 };
+type Idea = {
+  title: string;
+  angle: string;
+  hook: string;
+  source: null | {
+    platform: string;
+    title: string;
+    url: string;
+    date: string;
+    kind: string;
+  };
+};
 type Result = {
+  ai?: { ideas: Idea[]; model: string; mode: string; errors: string[] };
   terms: string[];
   boards: Board[];
   errors: string[];
@@ -59,7 +64,7 @@ const stamp = (s: string) =>
     minute: "2-digit",
     timeZone: "Asia/Shanghai",
   });
-function Chart({ board: b, low }: { board: Board; low: boolean }) {
+function Chart({ board: b }: { board: Board }) {
   const [all, expand] = useState(false),
     [copied, copy] = useState("");
   const old = Date.now() - Date.parse(b.at) > 86400000;
@@ -94,10 +99,7 @@ function Chart({ board: b, low }: { board: Board; low: boolean }) {
               <ArrowUpRight className="inline" size={13} />
             </a>
           ) : (
-            <span>
-              {b.source}
-              {b.cost != null && " · $" + b.cost}
-            </span>
+            <span>{b.source}</span>
           )}
           <span className={old ? "text-amber-700" : ""}>
             {old ? "历史榜单 · " : b.retrieved ? "抓取于 " : "榜单时间 "}
@@ -105,11 +107,7 @@ function Chart({ board: b, low }: { board: Board; low: boolean }) {
           </span>
         </div>
       </div>
-      {!b.items.length && (
-        <p className="text-center py-6">
-          {low ? "本页没有符合条件的作品" : "没有匹配结果"}
-        </p>
-      )}
+      {!b.items.length && <p className="text-center py-6">{"没有匹配结果"}</p>}
       {b.items.slice(0, all ? undefined : 6).map((s) => (
         <article
           key={s.rank + s.url}
@@ -121,7 +119,7 @@ function Chart({ board: b, low }: { board: Board; low: boolean }) {
               s.rank <= 3 ? "text-emerald-600" : "text-slate-400",
             )}
           >
-            {String(low ? b.items.indexOf(s) + 1 : s.rank).padStart(2, "0")}
+            {String(s.rank).padStart(2, "0")}
           </span>
           <div className="min-w-0 flex-1">
             <a
@@ -135,14 +133,6 @@ function Chart({ board: b, low }: { board: Board; low: boolean }) {
             </a>
             <div className="flex flex-wrap gap-x-3 gap-y-1 items-center text-xs text-slate-500 mt-1.5">
               <span className="text-emerald-700">{s.kind}</span>
-              {s.low_fan && (
-                <strong className="rounded bg-emerald-50 text-emerald-700 px-2 py-1">
-                  低粉爆款
-                </strong>
-              )}
-              {s.potential != null && (
-                <span>潜力分 {s.potential.toLocaleString("zh-CN")}</span>
-              )}
               {s.author && <span>{s.author}</span>}
               {s.published_at && <span>{stamp(s.published_at)}</span>}
               {Object.entries(s.metrics).map(([k, v]) => (
@@ -185,40 +175,136 @@ function Chart({ board: b, low }: { board: Board; low: boolean }) {
     </section>
   );
 }
-export default function Discover({ auto = false }: { auto?: boolean }) {
-  const [low, filterLow] = useState(false),
-    [text, setText] = useState(""),
-    [busy, setBusy] = useState(false),
-    [result, setResult] = useState<Result | null>(null),
-    [error, setError] = useState(""),
-    [platform, choose] = useState(""),
-    [configured, mark] = useState(false),
-    [works, mode] = useState(false);
-  const seq = useRef(0);
-  async function search(query: string, paid = false) {
-    const id = ++seq.current;
-    setBusy(true);
-    setResult(null);
-    setError("");
-    mode(paid);
-    filterLow(false);
+function IdeaCard({
+  idea: i,
+  account,
+  onSaved,
+}: {
+  idea: Idea;
+  account: string;
+  onSaved?: () => void;
+}) {
+  const [status, set] = useState(""),
+    [copied, copy] = useState(false);
+  const ref = i.source;
+  async function save() {
+    if (!ref || !account) return;
+    set("保存中");
     try {
-      const r = await api("studio/discover", "POST", {
-        query,
-        works: paid,
-        platform: paid && platform ? platform : null,
+      await api("studio/topics", "POST", {
+        account_id: account,
+        ai_idea: true,
+        platform: ref.platform,
+        url: ref.url,
+        title: i.title,
+        body: [i.angle, i.hook, "参考来源 · " + ref.title].join("\n"),
       });
-      if (id === seq.current) setResult(r);
+      set("已加入");
+      onSaved?.();
     } catch (e) {
-      if (id === seq.current) setError((e as Error).message);
+      set((e as Error).message);
+    }
+  }
+  return (
+    <article className="panel flex flex-col gap-3 p-5 min-w-0 break-words">
+      <div className="row">
+        <span className={cn("chip", ref && "good")}>
+          {ref ? names[ref.platform] + " · " + ref.kind : "选题灵感 · 无原帖"}
+        </span>
+        <button
+          className="text-xs text-slate-500 hover:text-emerald-700"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(
+                [i.title, i.angle, i.hook, ref?.url].filter(Boolean).join("\n"),
+              );
+              copy(true);
+            } catch {
+              set("请手动复制");
+            }
+          }}
+        >
+          {copied ? "已复制" : "复制选题"}
+        </button>
+      </div>
+      <h2 className="leading-7">{i.title}</h2>
+      <p className="leading-6">{i.angle}</p>
+      <div className="rounded-lg bg-slate-50 px-4 py-3 text-sm leading-6">
+        <span className="text-emerald-700 mr-2 font-medium">开场</span>
+        {i.hook}
+      </div>
+      {ref && (
+        <div className="mt-auto border-t pt-3 space-y-3">
+          <a
+            className="block text-sm text-emerald-700 hover:underline"
+            href={ref.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {ref.kind === "话题" ? "查看话题" : "查看原帖"} · {ref.title}{" "}
+            <ArrowUpRight className="inline" size={14} />
+          </a>
+          <div className="row flex-wrap text-xs text-slate-500">
+            <span>{ref.date || "发布时间未知"}</span>
+            {account && (
+              <Button
+                variant="outline"
+                disabled={["保存中", "已加入"].includes(status)}
+                onClick={save}
+              >
+                {status === "已加入" || status === "保存中"
+                  ? status
+                  : "加入创作队列"}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {status && !["保存中", "已加入"].includes(status) && (
+        <p role="alert">{status}</p>
+      )}
+    </article>
+  );
+}
+export default function Discover({
+  auto = false,
+  accounts = [],
+  onSaved,
+}: {
+  auto?: boolean;
+  accounts?: Account[];
+  onSaved?: () => void;
+}) {
+  const [text, edit] = useState(""),
+    [platform, choose] = useState(""),
+    [busy, lock] = useState(""),
+    [result, update] = useState<Result | null>(null),
+    [error, notify] = useState(""),
+    [account, setAccount] = useState(""),
+    [model, mark] = useState<string>();
+  const seq = useRef(0);
+  async function search(query: string, ai = false, p = platform) {
+    const id = ++seq.current;
+    lock(ai ? "AI 正在检索资料并整理选题…" : "正在读取公开榜单…");
+    notify("");
+    update(null);
+    try {
+      const data = await api("studio/discover", "POST", {
+        query,
+        ai,
+        platform: p || null,
+      });
+      if (seq.current === id) update(data);
+    } catch (e) {
+      if (seq.current === id) notify((e as Error).message);
     } finally {
-      if (id === seq.current) setBusy(false);
+      if (seq.current === id) lock("");
     }
   }
   useEffect(() => {
-    api("studio/provider")
-      .then((v) => mark(v.configured))
-      .catch(() => mark(false));
+    api("settings")
+      .then((c) => mark(c.configured ? c.copy_model : ""))
+      .catch(() => mark(""));
     if (auto) search("");
     return () => {
       seq.current++;
@@ -226,106 +312,87 @@ export default function Discover({ auto = false }: { auto?: boolean }) {
   }, [auto]);
   function submit(e: FormEvent) {
     e.preventDefault();
-    search(text.trim());
+    if (!busy) search(text.trim(), !!text.trim() && !!model);
   }
-  const original =
-    result?.boards.filter((b) => !platform || b.platform === platform) || [];
-  const boards = low
-    ? original.map((b) => ({
-        ...b,
-        items: b.items
-          .filter((i) => i.low_fan)
-          .sort((a, b) => b.potential! - a.potential!),
-      }))
-    : original;
-  const missing = original
-    .flatMap((b) => b.items)
-    .filter((i) => i.potential == null).length;
-  const count = boards.reduce((n, b) => n + b.items.length, 0);
+  const ai = result?.ai,
+    aid = account || accounts[0]?.id || "";
+  const boards = result?.boards.filter((b) => b.items.length) || [];
   return (
     <div className="space-y-5">
       <section className="panel p-5 sm:p-6 space-y-4">
-        <div className="flex items-center gap-x-5 gap-y-2 flex-wrap">
-          {Object.entries({ all: "全部平台", ...names }).map(([k, n]) => (
+        <div className="flex gap-x-5 gap-y-2 flex-wrap">
+          {Object.entries({ "": "全部平台", ...names }).map(([id, n]) => (
             <button
-              key={k}
-              type="button"
-              aria-pressed={(platform || "all") === k}
+              key={id}
+              disabled={!!busy}
+              aria-pressed={id === platform}
               className={cn(
                 "font-medium border-b-2 pb-2",
-                (platform || "all") === k
+                id === platform
                   ? "text-emerald-700 border-emerald-500"
                   : "text-slate-500 border-transparent",
               )}
               onClick={() => {
-                choose(k === "all" ? "" : k);
-                if (works) search(text.trim());
+                if (id !== platform) {
+                  choose(id);
+                  search(text.trim(), false, id);
+                }
               }}
             >
               {n}
             </button>
           ))}
         </div>
-        <form onSubmit={submit} className="flex gap-2">
-          <div className="flex-1 relative">
+        <form onSubmit={submit} className="flex gap-2 flex-wrap">
+          <div className="flex-1 min-w-40 relative">
             <Search
               className="absolute left-3.5 top-3.5 text-slate-400 hidden sm:block"
               size={19}
             />
             <input
               aria-label="关键词或账号定位"
-              placeholder="输入关键词或账号定位，留空看热榜"
+              placeholder="输入关键词或账号定位"
               value={text}
               maxLength={120}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => edit(e.target.value)}
               className="h-12 sm:pl-11"
             />
           </div>
-          <Button className="h-12 px-4 sm:px-6" disabled={busy}>
+          <Button disabled={!!busy || model === undefined} className="h-12">
             {busy ? (
               <LoaderCircle className="animate-spin" size={16} />
             ) : (
-              <Flame size={17} />
+              <Sparkles size={16} />
             )}
-            {text.trim() ? "筛热榜" : "看热榜"}
+            {text.trim() ? (model ? "AI 搜热点" : "筛热榜") : "看热榜"}
           </Button>
         </form>
-        <div className="row flex-wrap text-xs">
-          <p>免费筛选公开榜单，话题热度与作品互动分开显示。时间为北京时间。</p>
-          {configured ? (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={!text.trim() || busy}
-              onClick={() => {
-                if (
-                  confirm(
-                    "通过 okdata 查询" +
-                      (platform ? names[platform] : "三个平台") +
-                      "热门作品，每个平台一页，预计共 $" +
-                      prices[platform] +
-                      " USD。空结果或上游失败也可能计费，继续吗？",
-                  )
-                )
-                  search(text.trim(), true);
-              }}
-            >
-              搜热门作品 · ${prices[platform]}
-            </Button>
+        <div className="row text-xs flex-wrap gap-3">
+          {model ? (
+            <p>
+              {model} · AI
+              搜热点按模型和联网工具用量计费。仅有来源的选题显示链接。
+            </p>
           ) : (
-            <Link
-              className="text-emerald-700 hover:underline"
-              href="/settings#radar"
-            >
-              <Settings2 className="inline mr-1" size={14} />
-              接入关键词作品搜索
+            <Link className="text-emerald-700" href="/settings">
+              <Settings2 className="inline" size={14} />{" "}
+              配置文案模型后即可生成选题
             </Link>
+          )}
+          {model && text.trim() && (
+            <button
+              className="text-emerald-700"
+              disabled={!!busy}
+              onClick={() => search(text.trim())}
+            >
+              只筛免费榜单
+            </button>
           )}
         </div>
       </section>
       {busy && (
         <p role="status" className="text-center py-8">
-          正在获取{works ? "热门作品" : "平台榜单"}…
+          {busy}
         </p>
       )}
       {error && (
@@ -335,88 +402,79 @@ export default function Discover({ auto = false }: { auto?: boolean }) {
       )}
       {result && (
         <>
-          {result.errors.length > 0 && (
-            <p role="alert" className="text-amber-700 text-xs">
-              {result.errors.join(" · ")}，
-              {works ? "请求可能已计费，请先核对账单。" : "请稍后再试。"}
-            </p>
+          {ai && (
+            <>
+              <div className="row flex-wrap gap-3">
+                <h2>
+                  {result.terms.join(" / ")} · {ai.ideas.length} 个选题
+                </h2>
+                {accounts.length > 0 && (
+                  <select
+                    aria-label="保存到账号"
+                    className="max-w-52"
+                    value={aid}
+                    onChange={(e) => setAccount(e.target.value)}
+                  >
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <p className="text-xs leading-5">
+                {ai.model} ·{" "}
+                {ai.mode === "web"
+                  ? "近 7 天联网检索，收录结果不代表平台热度排名。"
+                  : ai.mode === "charts"
+                    ? "基于公开榜单生成，未获取联网搜索原帖。"
+                    : "没有可引用的原帖，以下为创作灵感，未核实热度。"}{" "}
+                {ai.errors.join(" · ")}
+              </p>
+              <div className="grid gap-4 lg:grid-cols-2">
+                {ai.ideas.map((i) => (
+                  <IdeaCard
+                    key={aid + i.title}
+                    idea={i}
+                    account={aid}
+                    onSaved={onSaved}
+                  />
+                ))}
+              </div>
+            </>
           )}
           {result.terms.length > 0 && (
-            <section className="panel p-5 space-y-3">
-              <div className="row flex-wrap">
-                <h2>
-                  {result.terms.join(" / ")} · {count} 条
-                  {works ? "作品" : "热榜匹配"}
-                </h2>
-                <button
-                  className="text-emerald-700"
-                  onClick={() => {
-                    setText("");
-                    search("");
-                  }}
-                >
-                  清除关键词
-                </button>
-              </div>
-              {works && (
-                <div className="space-y-2">
-                  <div className="flex gap-2 flex-wrap">
-                    {["平台原序", "低粉爆款 · 按潜力排序"].map((label, i) => (
-                      <Button
-                        key={label}
-                        aria-pressed={low === !!i}
-                        variant={low === !!i ? "default" : "outline"}
-                        onClick={() => filterLow(!!i)}
-                      >
-                        {label}
-                      </Button>
-                    ))}
-                  </div>
-                  <details className="text-xs leading-6 text-slate-500">
-                    <summary className="cursor-pointer">
-                      筛选规则 · {missing} 条缺少评分数据
-                    </summary>
-                    粉丝不超过 1 万、已知互动至少 100 次、潜力分至少
-                    100。潜力分为点赞、评论、收藏、分享、转发的已知总数 × 1000 ÷
-                    粉丝数（最低按 100）÷ 发布天数（最低按
-                    1）。这是工作台估算值，缺粉丝、发布时间或全部互动数据时不评分。切换排序免费。
-                  </details>
-                </div>
-              )}
-              {!low && !count && boards.length > 0 && (
-                <p>
-                  已获取的{works ? "作品列表" : "榜单"}
-                  中没有匹配内容。可直接到平台查看搜索结果。
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                {Object.entries(result.links)
-                  .filter(([k]) => !platform || k === platform)
-                  .map(([k, url]) => (
-                    <Button
-                      key={k}
-                      asChild
-                      variant="outline"
-                      className="h-9 text-xs"
-                    >
-                      <a target="_blank" rel="noreferrer" href={url}>
-                        去{names[k]}搜
-                        {k === "x" ? "帖子" : k === "douyin" ? "视频" : "笔记"}
-                        <ArrowUpRight size={14} />
-                      </a>
-                    </Button>
-                  ))}
-              </div>
-            </section>
+            <div className="flex gap-2 flex-wrap">
+              {Object.entries(result.links).map(([k, url]) => (
+                <Button key={k} asChild variant="outline" className="text-xs">
+                  <a href={url} target="_blank" rel="noreferrer">
+                    去{names[k]}搜
+                    {k === "x" ? "帖子" : k === "douyin" ? "视频" : "笔记"}
+                    <ArrowUpRight size={14} />
+                  </a>
+                </Button>
+              ))}
+            </div>
+          )}
+          {!boards.length && !ai && (
+            <p className="panel p-5">
+              {platform === "xiaohongshu"
+                ? "输入关键词，用 AI 搜索小红书公开笔记。"
+                : "公开榜单暂无匹配内容，可更换关键词或使用 AI 搜热点。"}
+            </p>
+          )}
+          {!ai && result.errors.length > 0 && (
+            <p className="text-xs text-amber-700">
+              {result.errors.join(" · ")}
+            </p>
           )}
           <div
             className={cn("grid gap-5", boards.length > 1 && "xl:grid-cols-2")}
           >
-            {boards
-              .filter((b) => b.items.length > 0 || works)
-              .map((b) => (
-                <Chart key={b.label + String(low)} board={b} low={low} />
-              ))}
+            {boards.map((b) => (
+              <Chart key={b.label} board={b} />
+            ))}
           </div>
         </>
       )}
