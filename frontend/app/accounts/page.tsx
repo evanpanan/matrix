@@ -1,8 +1,10 @@
 "use client";
+import Discover from "@/components/discover";
+import Link from "next/link";
 import AuthPanel from "@/components/auth-panel";
 import { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Plus, X, Search, Pencil, Archive, UsersRound } from "lucide-react";
+import { Plus, X, Search, Pencil, Archive } from "lucide-react";
 import { api, Account, platforms, cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 const statuses: Record<string, string> = {
@@ -108,50 +110,45 @@ export default function Accounts() {
         </div>
         <Button onClick={() => open(null)}>
           <Plus size={17} />
-          添加账号
+          添加发布账号
         </Button>
       </div>
-      <div className="flex gap-3">
-        <div className="relative max-w-md flex-1">
-          <Search className="absolute left-3 top-3 text-slate-400" size={17} />
-          <input
-            className="pl-10"
-            placeholder="搜索账号、ID 或关键词"
-            value={q}
-            onChange={(e) => search(e.target.value)}
-          />
+      {rows.length > 0 && (
+        <div className="flex gap-3">
+          <div className="relative max-w-md flex-1">
+            <Search
+              className="absolute left-3 top-3 text-slate-400"
+              size={17}
+            />
+            <input
+              className="pl-10"
+              placeholder="搜索账号、ID 或关键词"
+              value={q}
+              onChange={(e) => search(e.target.value)}
+            />
+          </div>
+          <select
+            aria-label="筛选平台"
+            className="w-auto"
+            value={filter}
+            onChange={(e) => choose(e.target.value)}
+          >
+            <option value="">全部平台</option>
+            {Object.entries(platforms).map(([k, n]) => (
+              <option key={k} value={k}>
+                {n}
+              </option>
+            ))}
+          </select>
         </div>
-        <select
-          aria-label="筛选平台"
-          className="w-auto"
-          value={filter}
-          onChange={(e) => choose(e.target.value)}
-        >
-          <option value="">全部平台</option>
-          {Object.entries(platforms).map(([k, n]) => (
-            <option key={k} value={k}>
-              {n}
-            </option>
-          ))}
-        </select>
-      </div>
+      )}
       {err && (
         <p role="alert" className="text-red-600">
           {err}
         </p>
       )}
-      {loaded && !visible.length && !err && (
-        <div className="panel text-center py-24">
-          <UsersRound className="mx-auto text-emerald-500 mb-4" size={38} />
-          <h2>{rows.length ? "没有匹配的账号" : "添加第一个矩阵账号"}</h2>
-          <p className="my-3">
-            {rows.length
-              ? "试试其他搜索条件"
-              : "从 3–5 个关键词开始，定义受众和表达风格。"}
-          </p>
-          {!rows.length && <Button onClick={() => open(null)}>添加账号</Button>}
-        </div>
-      )}
+      {loaded && !rows.length && !err && <Discover />}
+      {rows.length > 0 && !visible.length && !err && <p>没有匹配的账号</p>}
       <div className="grid md:grid-cols-2 2xl:grid-cols-3 gap-5">
         {visible.map((a) => (
           <article key={a.id} className="panel p-6 space-y-5 break-words">
@@ -213,14 +210,18 @@ export default function Accounts() {
           <Dialog.Content className="fixed z-50 top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94%] max-w-lg p-6 bg-white rounded-2xl max-h-[92vh] overflow-auto">
             <div className="row">
               <Dialog.Title className="font-bold text-xl">
-                {editing ? "编辑定位" : "添加账号"}
+                {editing ? "编辑定位" : "添加发布账号"}
               </Dialog.Title>
               <Dialog.Close aria-label="关闭">
                 <X size={20} />
               </Dialog.Close>
             </div>
             <Dialog.Description className="mt-2 mb-5 text-xs">
-              保存账号档案后，平台授权仍需单独完成。当前版本暂未接入授权。
+              只想看选题？
+              <Link className="text-emerald-700 underline" href="/radar">
+                直接输入关键词或定位
+              </Link>
+              ，无需填写下方资料。
             </Dialog.Description>
             <form onSubmit={save} className="space-y-4">
               <label>

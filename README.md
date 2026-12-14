@@ -50,6 +50,10 @@ down 默认保留卷。schema.sql 只在 PostgreSQL 数据目录首次初始化�
 | post_metrics、account_daily | 24/72 小时累计快照按任务和窗口去重，账号每日播放、互动增量独立汇总，避免累计值重复相加 |
 | ai_reviews | 按账号、时间段或批次记录证据、归因、诊断、关键词建议与采纳时间 |
 
+## 快速找选题
+
+登录后打开 /radar，输入一个关键词或一句定位，按回车即可查看公开报道。无需平台账号或模型密钥。搜索词会发送到 Google 新闻，不写入工作台数据库。服务暂不可用时显示错误。点标题打开来源，复制按钮可复制标题和链接。平台采集与批量创作保留在单独的入口。
+
 ## 运营流程
 
 1. 配置模型，添加账号。X 使用用户名、Reddit 使用用户名、YouTube 使用频道 ID。账号卡片内输入已有 OAuth 用户令牌，服务会请求官方身份接口，匹配后加密保存。过期需要重新绑定。尚无 OAuth 授权码跳转及自动刷新。
@@ -98,6 +102,7 @@ omni/
   backend/Dockerfile
   backend/app/__init__.py
   backend/app/browser.py
+  backend/app/discovery.py
   backend/app/config.py
   backend/app/llm.py
   backend/app/main.py
@@ -110,6 +115,7 @@ omni/
   backend/requirements.lock
   backend/requirements.txt
   backend/schema.sql
+  backend/tests/test_discovery.py
   backend/tests/pipeline.py
   backend/tests/smoke.py
   backend/vercel.json
@@ -126,6 +132,7 @@ omni/
   frontend/app/settings/page.tsx
   frontend/components.json
   frontend/components/auth-panel.tsx
+  frontend/components/discover.tsx
   frontend/components/shell.tsx
   frontend/components/ui/button.tsx
   frontend/lib/utils.ts

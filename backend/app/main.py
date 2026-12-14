@@ -202,3 +202,7 @@ def overview(days: Literal["7", "30"] = "7"):
 from .pipeline import router
 
 app.include_router(router)
+
+from .discovery import router as discovery_router
+
+app.include_router(discovery_router)

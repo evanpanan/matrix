@@ -1,4 +1,5 @@
 "use client";
+import Discover from "@/components/discover";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -6,7 +7,7 @@ import {
   Eye,
   Heart,
   UserRoundPlus,
-  Plus,
+  Search,
   CloudOff,
   CalendarDays,
   ChevronRight,
@@ -151,18 +152,19 @@ export default function Home() {
         </div>
         <div className="flex gap-2">
           <Button asChild>
-            <Link href="/accounts?new=1">
-              <Plus size={17} />
-              添加账号
+            <Link href="/radar">
+              <Search size={17} />
+              选题雷达
             </Link>
           </Button>
         </div>
       </div>
+      {!accounts.length && <Discover />}
       <div className="row">
         <p className="muted">
           {accounts.length
             ? "仅汇总已采集的日期，缺失指标显示为 —"
-            : "暂无账号，请先添加账号"}
+            : "添加发布账号后可查看运营数据"}
         </p>
         <div className="flex gap-1 items-center">
           <CalendarDays size={16} className="mr-2 text-slate-400" />

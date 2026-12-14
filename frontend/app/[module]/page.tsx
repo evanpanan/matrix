@@ -1,4 +1,5 @@
 "use client";
+import Discover from "@/components/discover";
 import { useParams } from "next/navigation";
 import { useEffect, useState, FormEvent, useRef } from "react";
 import { api, Account, platforms, cn } from "@/lib/utils";
@@ -85,6 +86,7 @@ export default function Workspace() {
     [query, search] = useState(""),
     [platform, filter] = useState(""),
     [format, kind] = useState("text");
+  const [advanced, showAdvanced] = useState(false);
   const [month, move] = useState(() => new Date()),
     [day, selectDay] = useState("");
   async function refresh() {
@@ -106,8 +108,8 @@ export default function Workspace() {
   }
   useEffect(() => {
     load(null);
-    refresh();
-  }, [aid, m]);
+    if (m !== "radar" || advanced) refresh();
+  }, [aid, m, advanced]);
   const act: Action = async (path, body = {}, method = "POST") => {
     lock(true);
     error("");
@@ -153,11 +155,29 @@ export default function Workspace() {
       (!platform || platform === t.platform) &&
       (!query || t.title?.toLowerCase().includes(query.toLowerCase())),
   );
+  if (m === "radar" && !advanced)
+    return (
+      <>
+        <h1>选题雷达</h1>
+        <Discover />
+        <button
+          onClick={() => showAdvanced(true)}
+          className="text-slate-500 hover:text-emerald-700 text-sm"
+        >
+          已有账号？进入平台采集与创作队列 →
+        </button>
+      </>
+    );
   if (!titles[m]) return <Link href="/">返回工作台</Link>;
   return (
     <>
       <div className="row">
-        <h1>{titles[m]}</h1>
+        <h1>{m === "radar" ? "平台采集与创作队列" : titles[m]}</h1>
+        {m === "radar" && (
+          <Button variant="outline" onClick={() => showAdvanced(false)}>
+            返回关键词搜索
+          </Button>
+        )}
         <div className="flex gap-2 flex-wrap">
           {(m === "studio" || m === "calendar") && (
             <Button disabled={busy} onClick={() => act("tick")}>
