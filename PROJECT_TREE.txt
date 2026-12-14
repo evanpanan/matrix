@@ -87,7 +87,10 @@ frontend/app/layout.tsx
 frontend/app/login/page.tsx
 frontend/app/login/sign-in.tsx
 frontend/app/page.tsx
+frontend/app/private-overview.tsx
 frontend/app/radar/page.tsx
+frontend/app/radar/private-radar.tsx
+frontend/app/radar/public-radar.tsx
 frontend/app/schedule/page.tsx
 frontend/app/settings/page.tsx
 frontend/app/studio/page.tsx
@@ -107,6 +110,8 @@ frontend/lib/api.ts
 frontend/lib/authorization.mjs
 frontend/lib/gateway.mjs
 frontend/lib/operator.mjs
+frontend/lib/public-radar.mjs
+frontend/lib/public-workspace.mjs
 frontend/lib/use-render-job.ts
 frontend/lib/utils.ts
 frontend/lib/wechat-article.mjs
@@ -125,6 +130,8 @@ frontend/tests/handoff.mjs
 frontend/tests/handoff.test.mjs
 frontend/tests/operator-browser.mjs
 frontend/tests/operator.test.mjs
+frontend/tests/public-radar-browser.mjs
+frontend/tests/public-radar.test.mjs
 frontend/tests/wechat-article.test.mjs
 frontend/tests/wechat-browser.mjs
 frontend/tests/workflow.mjs
