@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     encryption_key: str
     internal_token: str
     owner_email: str = "owner@studio.local"
-    llm_hosts: str = "api.openai.com"
+    llm_hosts: str = "api.openai.com,api.moonshot.cn,api.deepseek.com"
 
 
 settings = Settings(_env_file=".env", _env_file_encoding="utf8")

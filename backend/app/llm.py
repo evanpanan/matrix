@@ -51,7 +51,7 @@ class LLMClient:
         model = getattr(self.config, scene + "_model")
         try:
             with httpx.Client(
-                timeout=30, trust_env=False, follow_redirects=False
+                timeout=90, trust_env=False, follow_redirects=False
             ) as client:
                 response = client.post(
                     self.config.base_url.rstrip("/") + "/chat/completions",

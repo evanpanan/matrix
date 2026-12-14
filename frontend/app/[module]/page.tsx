@@ -159,7 +159,7 @@ export default function Workspace() {
     return (
       <>
         <h1>选题雷达</h1>
-        <Discover />
+        <Discover auto />
         <button
           onClick={() => showAdvanced(true)}
           className="text-slate-500 hover:text-emerald-700 text-sm"
